@@ -3,7 +3,8 @@
 ## Release & Versioning
 
 - Follow CONTRIBUTING.md semver rules strictly. Any change to the report schema or another public contract is a MINOR bump, not a patch. Before tagging, check the change type against CONTRIBUTING.md and confirm with me if it is ambiguous.
-- Release flow: merge feature PR → update CHANGELOG + README → release PR → wait for ALL CI checks to pass (repo has no required checks, so never rely on auto-merge) → tag → verify PyPI publish.
+- Not every merge gets a release; cut one only when there is something worth pinning (CONTRIBUTING.md "Releases").
+- Release flow: merge feature PR → one release PR that adds the `## vX.Y.Z` section to CHANGELOG.md, bumps `__version__` in `src/aws_arch_agent/__init__.py`, and updates the `@vX.Y.Z`, `==X.Y.Z` and `:vX.Y.Z` pins in README.md and docs/REFERENCE.md → wait for ALL CI checks to pass (repo has no required checks, so never rely on auto-merge) → tag the merged `main` as in CONTRIBUTING.md "Cutting one" → verify PyPI publish.
 
 ## Workflows
 
