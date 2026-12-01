@@ -50,22 +50,24 @@ A scan prints a line when its step changes: detecting the source, reading files,
 
 | `--iac` | What V1 scans |
 |---------|---------------|
-| `cdk` | CDK TypeScript/Python source with the static rules. Needs `cdk.json`, a CDK package, `bin/*.ts`, or `app.py`. |
+| `cdk` | CDK source (TypeScript, Python, Java, Go or C#) with the static rules. Needs `cdk.json`, a CDK package, `bin/*.ts`, `app.py`, or a build manifest that names the CDK (`pom.xml` or `build.gradle` with `software.amazon.awscdk`, `go.mod` with `github.com/aws/aws-cdk-go`, a `*.csproj` with `Amazon.CDK`). |
 | `cloudformation` | Raw templates in the repo (JSON or YAML with `AWSTemplateFormatVersion` or an `AWS::` resource) with the `CF-*` checks. No synth. |
 | `terraform` | Root-module `*.tf` / `*.tf.json` with the `CF-*` checks. Findings point at the HCL file and line (approximate for `*.tf.json`). |
 | `auto` | CDK when its markers exist; otherwise CloudFormation, Terraform, or both (`mixed`). A repo with none of these falls back to `cdk`. |
 
-**CDK languages.** V2 runs `cdk synth` with the app command from `cdk.json`, so the template checks, the cost estimate and Well-Architected answers work for a CDK app in any language. The V1 CDK source rules read TypeScript and Python only.
+**CDK languages.** V2 runs `cdk synth` with the app command from `cdk.json`, so the template checks, the cost estimate and Well-Architected answers work for a CDK app in any language. The CDK source rules read TypeScript, Python, Java, Go and C#, in V1 and V2.
 
 | CDK language | V2 synth, template checks, cost | V1 CDK source rules | CDK fix snippets | Tested in CI |
 |---|---|---|---|---|
 | TypeScript, JavaScript | yes | yes | yes | yes |
 | Python | yes | yes | yes | V1 rules only; synth not in CI |
-| Java | yes | no | no | yes |
-| Go | yes | no | no | yes |
-| C# | yes | no | no | yes |
+| Java | yes | yes | no | yes |
+| Go | yes | yes | no | yes |
+| C# | yes | yes | no | yes |
 
-A Java, Go or C# app needs its toolchain (Maven and a JDK, Go, or the .NET SDK) and the CDK CLI on `PATH` (`npm install -g aws-cdk`). With no `package.json` in the app, synth runs that `cdk` instead of `npx cdk`, so nothing is fetched. Language detection reports `unknown` for these apps, and V1 then runs its TypeScript and Python rules, which find nothing in them: use `--mode v2` (`--mode auto` picks it when synth can run).
+A Java, Go or C# app needs its toolchain (Maven and a JDK, Go, or the .NET SDK) and the CDK CLI on `PATH` (`npm install -g aws-cdk`). With no `package.json` in the app, synth runs that `cdk` instead of `npx cdk`, so nothing is fetched. When `cdk.json` names no `app`, synth passes one: `mvn -e -q compile exec:java` for a Maven app, else `gradle run`; `go run .`; or `dotnet run --project` on the `*.csproj` that references `Amazon.CDK`. A missing toolchain is a failed synth, and the source-rule findings stay.
+
+Language detection reads the `cdk.json` app command and the build manifest: Java, Go and C# need the manifest to name the CDK, so a stray command does not pick the language, and a manifest wins over an empty `package.json`. A repo with more than one CDK language is `unknown`, and the rules run once per language. Each rule matches the language's construct call (`new Bucket(` or `Bucket.Builder.create(` in Java, `awss3.NewBucket(` in Go, `new Bucket(` in C#), property (`.blockPublicAccess(` in Java, `BlockPublicAccess =` in C#, `BlockPublicAccess:` in Go) and enum form (`awscdk.RemovalPolicy_DESTROY` in Go). In Java, Go and C#, a match counts only in a file that imports the CDK. The repo rules and the AI-lens source gate read `.java`, `.go` and `.cs`; `FooTest.java`, `FooTests.cs` and `foo_test.go` are tests, and `bin/Debug/`, `bin/Release/`, a `target/` beside a `pom.xml` or `build.gradle`, and an `obj/` beside a `*.csproj` are build output; a Java, Go or C# finding in a unit test is dropped. Fix snippets on synth findings are TypeScript and Python only, and recommendations keep their TypeScript and Python wording.
 
 **AWS SAM** apps are scanned as CloudFormation. A template whose `Transform` is `AWS::Serverless-2016-10-31` (usually `template.yaml`) is a SAM template: its paths are listed under `sam_templates` in the JSON report's `context.notes`, and the console and reports print a note. The SAM transform is not run, so `AWS::Serverless::*` resources are not expanded; the `CF-*` checks read the template's plain `AWS::` resources. The SAM CLI is not needed. To check the expanded resources, save a deployed stack's processed template (`aws cloudformation get-template --template-stage Processed`) and pass it with `--templates` in V2.
 

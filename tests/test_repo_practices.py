@@ -235,3 +235,16 @@ def test_cf_patch_001_on_terraform(tmp_path: Path, extra: str, fires: bool) -> N
     if fires:
         assert patch[0].file == "main.tf"
         assert patch[0].question == "OPS 5"
+
+
+def test_iac_text_reads_java_go_csharp_but_not_their_tests_or_build_output(tmp_path: Path) -> None:
+    from aws_arch_agent.rules.repo_practices import iac_texts
+
+    for rel in ("src/main/java/App.java", "lib/AppTest.java", "lib/Latest.java", "app.go", "app_test.go",
+                "src/App/Program.cs", "src/App/StackTests.cs", "target/App.java", "src/App/obj/x.cs",
+                "src/App/bin/Debug/x.cs", "bin/app.ts", "pom.xml", "src/App/App.csproj"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    names = {rel for rel, _text in iac_texts(tmp_path)}
+    assert names == {"src/main/java/App.java", "lib/Latest.java", "app.go", "src/App/Program.cs", "bin/app.ts"}

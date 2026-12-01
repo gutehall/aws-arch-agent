@@ -108,7 +108,7 @@ REPORT_SCHEMA: dict = {
             "required": ["repo_path", "language"],
             "properties": {
                 "repo_path": {"type": "string"},
-                "language": {"type": "string", "enum": ["typescript", "python", "unknown"]},
+                "language": {"type": "string", "enum": ["typescript", "python", "java", "go", "csharp", "unknown"]},
                 "source": {
                     "type": "string",
                     "enum": ["cdk", "cloudformation", "terraform", "mixed"],

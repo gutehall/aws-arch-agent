@@ -28,18 +28,31 @@ def code_glob(language: str) -> str:
     """Return ripgrep glob for code files in the given CDK language."""
     if language == "python":
         return "**/*.py"
+    if language == "java":
+        return "**/*.java"
+    if language == "go":
+        return "**/*.go"
+    if language == "csharp":
+        return "**/*.cs"
     return "**/*.ts"
 
 
 def cdk_bool_prop(camel: str) -> str:
-    """Ripgrep pattern for a CDK boolean that is true in TypeScript or Python.
+    """Ripgrep pattern for a CDK boolean that is true in any CDK language.
 
     ``enableKeyRotation: true`` and ``enable_key_rotation=True`` both match.
     Either separator is accepted, and the value may be ``true`` or ``True``.
+    The Java builder ``.enableKeyRotation(true)``, C# ``EnableKeyRotation = true``
+    and Go ``EnableKeyRotation: jsii.Bool(true)`` also match.
     """
     snake = _CAMEL_BOUNDARY.sub("_", camel).lower()
     names = "|".join(re.escape(name) for name in sorted({camel, snake}))
-    return rf"(?:{names})\s*[:=]\s*(?:[Tt]rue)"
+    pascal = re.escape(camel[:1].upper() + camel[1:])
+    return (
+        rf"(?:{names})\s*[:=]\s*(?:[Tt]rue)"
+        rf"|\.{re.escape(camel)}\s*\(\s*true\s*\)"
+        rf"|\b{pascal}\s*(?:=|:\s*jsii\.Bool\()\s*true\b"
+    )
 
 
 class Rule(ABC):

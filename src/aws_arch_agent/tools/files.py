@@ -12,9 +12,32 @@ DEFAULT_EXCLUDES = [
     "build",
     ".venv",
 ]
+# .NET writes builds to bin/Debug and bin/Release; bin/ itself holds a TypeScript CDK entrypoint.
+_BIN_OUTPUT = {"Debug", "Release"}
+_JAVA_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
-SCANNED_SUFFIXES = {".ts", ".js", ".py", ".json", ".yaml", ".yml", ".md", ".template", ".tf"}
+def is_build_output(dir_path: Path) -> bool:
+    """A Maven, Gradle or .NET build directory: bin/Debug or bin/Release, target/ next to a
+    pom.xml or build.gradle, obj/ next to a *.csproj. A target/ or obj/ anywhere else is code."""
+    name, parent = dir_path.name, dir_path.parent
+    if name in _BIN_OUTPUT:
+        return parent.name == "bin"
+    try:
+        if name == "target":
+            return any((parent / build).is_file() for build in _JAVA_BUILD_FILES)
+        if name == "obj":
+            return any(parent.glob("*.csproj"))
+    except OSError:
+        return False
+    return False
+
+
+SCANNED_SUFFIXES = {
+    ".ts", ".js", ".py", ".json", ".yaml", ".yml", ".md", ".template", ".tf",
+    # CDK apps in Java, Go and C#.
+    ".java", ".go", ".cs",
+}
 
 
 DEFAULT_MAX_FILES = 400
@@ -24,7 +47,8 @@ _SNIFF_BYTES = 65_536
 _IAC_NAMES = {"cdk.json", "samconfig.toml", "template.yaml", "template.yml"}
 _IAC_SUFFIXES = {".tf", ".template"}
 _TEMPLATE_MARKERS = ("AWSTemplateFormatVersion", "AWS::")
-_CDK_MARKERS = ("aws-cdk-lib", "@aws-cdk/", "aws_cdk")
+_CDK_MARKERS = ("aws-cdk-lib", "@aws-cdk/", "aws_cdk", "software.amazon.awscdk", "github.com/aws/aws-cdk-go",
+                "Amazon.CDK")
 
 
 def is_iac_path(path: Path) -> bool:
@@ -34,7 +58,7 @@ def is_iac_path(path: Path) -> bool:
         return True
     if suffix in {".yaml", ".yml", ".json"}:
         markers: tuple[str, ...] = _TEMPLATE_MARKERS
-    elif suffix in {".ts", ".js", ".py"}:
+    elif suffix in {".ts", ".js", ".py", ".java", ".go", ".cs"}:
         markers = _CDK_MARKERS
     else:
         return False
@@ -58,7 +82,7 @@ def walk_files(repo_path: Path, max_files: int = DEFAULT_MAX_FILES) -> Tuple[Lis
 
     def should_skip_dir(dir_path: Path) -> bool:
         dir_name = dir_path.name
-        return dir_name in DEFAULT_EXCLUDES or dir_name.startswith(".")
+        return dir_name in DEFAULT_EXCLUDES or dir_name.startswith(".") or is_build_output(dir_path)
 
     def walk(path: Path) -> None:
         try:
@@ -104,7 +128,7 @@ def resolves_inside(path: Path, root: Path) -> bool:
 
 
 def iter_files(repo_path: Path, max_files: int = DEFAULT_MAX_FILES) -> List[Path]:
-    """Relevant files (TS, JS, PY, JSON, YAML, MD, CloudFormation, Terraform) under repo_path, up to max_files."""
+    """Relevant files (TS, JS, PY, Java, Go, C#, JSON, YAML, MD, CloudFormation, Terraform) under repo_path, up to max_files."""
     return walk_files(repo_path, max_files)[0]
 
 

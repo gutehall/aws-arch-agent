@@ -94,3 +94,16 @@ def test_fail_on_truncation_exits_one(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1, result.output
     assert "File walk stopped at --max-files 2" in html.read_text(encoding="utf-8")
+
+
+def test_walk_reads_java_go_csharp_and_skips_their_build_output(tmp_path: Path) -> None:
+    for rel in ("src/main/java/App.java", "app.go", "src/App/Program.cs", "bin/app.ts",
+                "target/classes/App.java", "src/App/obj/x.cs", "src/App/bin/Release/x.cs",
+                "pom.xml", "src/App/App.csproj", "lib/target/stack.ts", "lib/obj/stack.ts"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    names = {p.relative_to(tmp_path).as_posix() for p in iter_files(tmp_path)}
+    # target/ and obj/ are build output only beside a pom.xml or a *.csproj.
+    assert names == {"src/main/java/App.java", "app.go", "src/App/Program.cs", "bin/app.ts",
+                     "lib/target/stack.ts", "lib/obj/stack.ts"}

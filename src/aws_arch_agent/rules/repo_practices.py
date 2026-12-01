@@ -871,14 +871,17 @@ from aws_arch_agent.rules import ai_gate
 from aws_arch_agent.rules.base import Rule
 from aws_arch_agent.rules.environments import from_words
 from aws_arch_agent.tools.cfn_yaml import is_cf_template, parse_template_text
-from aws_arch_agent.tools.files import read_text_safe
+from aws_arch_agent.tools.files import is_build_output, read_text_safe
 
 SKIP_DIRS = frozenset({
     ".git", "node_modules", "cdk.out", "dist", "build", ".venv", "venv", ".terraform",
     "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox",
 })
+# Maven, Gradle and .NET build output (target/, obj/, bin/Debug, bin/Release) is skipped by
+# files.is_build_output, which checks for the project file beside it.
 MAX_FILES = 20_000
-_BUILD_GLOBS: tuple[str, ...] = tuple(f"**/{d}/**" for d in sorted(SKIP_DIRS))
+_BUILD_GLOBS: tuple[str, ...] = tuple(f"**/{d}/**" for d in sorted(SKIP_DIRS)) + (
+    "**/bin/Debug/**", "**/bin/Release/**")
 
 _TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec"})
 _CODE_SUFFIXES = frozenset({
@@ -887,6 +890,9 @@ _CODE_SUFFIXES = frozenset({
 _TEST_NAME = re.compile(
     r"(?:\.(?:test|spec)\.[cm]?[jt]sx?|^test_.*\.py|_test\.py|_test\.go|\.tftest\.hcl)$"
 )
+# Java and C# unit tests by name (FooTest.java, FooTests.cs). Case-sensitive on the real name,
+# so Latest.java is not a test; _TEST_NAME is matched on the lower-cased name.
+_JVM_NET_TEST_NAME = re.compile(r"Tests?\.(?:java|cs)$")
 _TASKCAT = frozenset({".taskcat.yml", ".taskcat.yaml", "taskcat.yml", "taskcat.yaml"})
 _GUARD_TEST = re.compile(r"[_-]tests?\.ya?ml$")
 
@@ -899,7 +905,7 @@ _PIPELINE_IN_IAC = re.compile(
     r"|\bcodepipeline\.(?:Cfn)?Pipeline\(|\bCodePipeline\("
 )
 _IAC_TEXT_SUFFIXES = frozenset({
-    ".ts", ".js", ".py", ".json", ".yaml", ".yml", ".template", ".tf",
+    ".ts", ".js", ".py", ".json", ".yaml", ".yml", ".template", ".tf", ".java", ".go", ".cs",
 })
 
 # Directories that hold one subdirectory per environment: envs/test is an environment,
@@ -918,7 +924,7 @@ def walk(repo_path: Path) -> Iterator[Path]:
     """Every file of the repo, less dependency and build output, in a stable order."""
     seen = 0
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not is_build_output(Path(root) / d))
         for name in sorted(files):
             yield Path(root) / name
             seen += 1
@@ -941,7 +947,7 @@ def _in_test_dir(parts: tuple[str, ...]) -> bool:
 
 def _is_test_file(path: Path, parts: tuple[str, ...], guard_rules: bool) -> bool:
     name = path.name.lower()
-    if _TEST_NAME.search(name) or name in _TASKCAT:
+    if _TEST_NAME.search(name) or name in _TASKCAT or _JVM_NET_TEST_NAME.search(path.name):
         return True
     if guard_rules and _GUARD_TEST.search(name):
         return True
@@ -1113,7 +1119,7 @@ def iac_texts(repo_path: Path) -> Iterator[tuple[str, str]]:
         parts = _rel_parts(path, repo_path)
         if path.suffix.lower() not in _IAC_TEXT_SUFFIXES or _in_test_dir(parts):
             continue
-        if _TEST_NAME.search(path.name.lower()):
+        if _TEST_NAME.search(path.name.lower()) or _JVM_NET_TEST_NAME.search(path.name):
             continue
         text = read_text_safe(path)
         if path.suffix.lower() == ".json" and _saved_report(text):

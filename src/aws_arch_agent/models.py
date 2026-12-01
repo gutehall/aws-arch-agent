@@ -95,7 +95,7 @@ class RepoContext(BaseModel):
     """Context about the scanned repo (path, language, file count, optional notes)."""
 
     repo_path: str
-    language: Literal["typescript", "python", "unknown"] = "unknown"
+    language: Literal["typescript", "python", "java", "go", "csharp", "unknown"] = "unknown"
     source: IacSource = "cdk"
     files_scanned: int = 0
     key_files: List[str] = Field(default_factory=list)

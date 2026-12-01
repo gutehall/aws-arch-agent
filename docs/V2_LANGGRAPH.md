@@ -46,4 +46,5 @@ Rule IDs are in [CF_RULES.md](CF_RULES.md).
 
 - **TypeScript CDK**: Node and CDK dependencies installed (`npm i` / `pnpm i` / `yarn`). The agent runs `npx cdk synth` in the repo.
 - **Python CDK**: the same CLI. The app command comes from `cdk.json`, or from `app.py` / `main.py` / `cdk_app.py` as `--app "python app.py"`.
+- **Java, Go and C# CDK**: a JDK with Maven or Gradle, Go, or the .NET SDK, and the CDK CLI on `PATH` (`npm install -g aws-cdk`). The app command comes from `cdk.json`, or is `mvn -e -q compile exec:java` (or `gradle run`), `go run .`, or `dotnet run --project <the *.csproj that references Amazon.CDK>`.
 - A timeout or a missing `npx` is a failed synth. Analysis continues with the static findings.
