@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List, cast
 from aws_arch_agent.models import Finding, Severity
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
-from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, construct, pick
+from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, bool_prop, construct, enum_ref, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched, findings_when_same_file
 from aws_arch_agent.tools.files import read_text_safe
 from aws_arch_agent.tools.rg import rg
@@ -175,7 +175,7 @@ class SecretsManagerRotation(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         secret_pat = pick(language, r'new\s+secretsmanager\.Secret\(', r'secretsmanager\.Secret\(', lambda lang: construct(lang, "Secret"))
         secrets = rg(repo_path, secret_pat, glob=code_glob(language))
-        rotation = rg(repo_path, r'addRotationSchedule|rotationSchedule', glob=code_glob(language))
+        rotation = rg(repo_path, pick(language, r'addRotationSchedule|rotationSchedule', r'addRotationSchedule|rotationSchedule', lambda lang: r"\.[aA]ddRotationSchedule\s*\(|" + prop(lang, "rotationSchedule")), glob=code_glob(language))
         out: List[Finding] = []
         if secrets and not rotation:
             f, ln, txt = secrets[0]
@@ -356,7 +356,7 @@ class SsmParameterEncryption(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         ssm_pat = pick(language, r'new\s+ssm\.(StringParameter|CfnParameter)\(', r'ssm\.(StringParameter|CfnParameter)\(', lambda lang: construct(lang, "StringParameter", "CfnParameter"))
         params = rg(repo_path, ssm_pat, glob=code_glob(language))
-        secure = rg(repo_path, r'ParameterType\.SECURE_STRING|type.*SecureString', glob=code_glob(language))
+        secure = rg(repo_path, pick(language, r'ParameterType\.SECURE_STRING|type.*SecureString', r'ParameterType\.SECURE_STRING|type.*SecureString', lambda lang: enum_ref(lang, "ParameterType", "SECURE_STRING") + "|" + prop(lang, "type") + ".*SecureString"), glob=code_glob(language))
         out: List[Finding] = []
         if params and not secure:
             f, ln, txt = params[0]
@@ -388,7 +388,7 @@ class CognitoMfaMissing(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
-        mfa = rg(repo_path, r'mfa\s*:\s*cognito\.Mfa\.REQUIRED|mfa.*REQUIRED', glob=code_glob(language))
+        mfa = rg(repo_path, pick(language, r'mfa\s*:\s*cognito\.Mfa\.REQUIRED|mfa.*REQUIRED', r'mfa\s*:\s*cognito\.Mfa\.REQUIRED|mfa.*REQUIRED', lambda lang: enum_ref(lang, "Mfa", "REQUIRED")), glob=code_glob(language))
         out: List[Finding] = []
         if pools and not mfa:
             f, ln, txt = pools[0]
@@ -420,7 +420,7 @@ class CognitoPasswordPolicy(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
-        policy = rg(repo_path, r'passwordPolicy\s*:|minLength.*12|requireUppercase.*true', glob=code_glob(language))
+        policy = rg(repo_path, pick(language, r'passwordPolicy\s*:|minLength.*12|requireUppercase.*true', r'passwordPolicy\s*:|minLength.*12|requireUppercase.*true', lambda lang: "|".join((prop(lang, "passwordPolicy"), prop(lang, "minLength") + ".*12", bool_prop(lang, "requireUppercase")))), glob=code_glob(language))
         return findings_for_unmatched(
             self,
             pools,
@@ -444,7 +444,7 @@ class CognitoAdvancedSecurity(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
-        advanced = rg(repo_path, r'advancedSecurityMode.*ENFORCED|userPoolAddOns', glob=code_glob(language))
+        advanced = rg(repo_path, pick(language, r'advancedSecurityMode.*ENFORCED|userPoolAddOns', r'advancedSecurityMode.*ENFORCED|userPoolAddOns', lambda lang: prop(lang, "advancedSecurityMode") + ".*ENFORCED|" + prop(lang, "userPoolAddOns")), glob=code_glob(language))
         out: List[Finding] = []
         if pools and not advanced:
             f, ln, txt = pools[0]

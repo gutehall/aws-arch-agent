@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
-from aws_arch_agent.rules.cdk_patterns import construct, pick
+from aws_arch_agent.rules.cdk_patterns import construct, pick, prop
 from aws_arch_agent.rules.scope import findings_when_same_file
 from aws_arch_agent.tools.rg import rg
 
@@ -67,7 +67,7 @@ class VpcEndpointsMissing(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         vpc_pat = pick(language, r'new\s+ec2\.Vpc\(', r'ec2\.Vpc\(', lambda lang: construct(lang, "Vpc"))
         vpcs = rg(repo_path, vpc_pat, glob=code_glob(language))
-        endpoints = rg(repo_path, r'InterfaceVpcEndpoint|GatewayVpcEndpoint|addGatewayEndpoint|addInterfaceEndpoint', glob=code_glob(language))
+        endpoints = rg(repo_path, pick(language, r'InterfaceVpcEndpoint|GatewayVpcEndpoint|addGatewayEndpoint|addInterfaceEndpoint', r'InterfaceVpcEndpoint|GatewayVpcEndpoint|addGatewayEndpoint|addInterfaceEndpoint', r'InterfaceVpcEndpoint|GatewayVpcEndpoint|\.[aA]dd(?:Gateway|Interface)Endpoint\s*\('), glob=code_glob(language))
         out: List[Finding] = []
         if vpcs and not endpoints:
             f, ln, txt = vpcs[0]
@@ -162,7 +162,7 @@ class Route53Dnssec(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         route53_pat = pick(language, r'new\s+route53\.(PublicHostedZone|HostedZone)\(', r'route53\.(PublicHostedZone|HostedZone)\(', lambda lang: construct(lang, "PublicHostedZone", "HostedZone"))
         zones = rg(repo_path, route53_pat, glob=code_glob(language))
-        dnssec = rg(repo_path, r'enableDnssec|dnssec', glob=code_glob(language))
+        dnssec = rg(repo_path, pick(language, r'enableDnssec|dnssec', r'enableDnssec|dnssec', lambda lang: prop(lang, "enableDnssec") + "|[Dd]nssec"), glob=code_glob(language))
         out: List[Finding] = []
         if zones and not dnssec:
             f, ln, txt = zones[0]
@@ -261,7 +261,7 @@ class LambdaFunctionUrlAuth(Rule):
             ),
         )
         func_urls = rg(repo_path, func_url_pat, glob=code_glob(language))
-        auth = rg(repo_path, r'authType.*AWS_IAM|auth_type.*AWS_IAM', glob=code_glob(language))
+        auth = rg(repo_path, pick(language, r'authType.*AWS_IAM|auth_type.*AWS_IAM', r'authType.*AWS_IAM|auth_type.*AWS_IAM', lambda lang: prop(lang, "authType") + ".*AWS_IAM"), glob=code_glob(language))
         out: List[Finding] = []
         if func_urls and not auth:
             f, ln, txt = func_urls[0]

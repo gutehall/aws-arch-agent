@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
-from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, pick
+from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.paths import normalize_rel_path
 from aws_arch_agent.tools.rg import rg
@@ -38,7 +38,7 @@ class MissingStandardTags(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        tags = rg(repo_path, r'tags\s*:|tags\s*=', glob=code_glob(language))
+        tags = rg(repo_path, pick(language, r'tags\s*:|tags\s*=', r'tags\s*:|tags\s*=', lambda lang: r"\bTags[._][oO]f\s*\(|" + prop(lang, "tags")), glob=code_glob(language))
         out: List[Finding] = []
         if not tags:
             # heuristic: no tags at all
@@ -123,7 +123,7 @@ class CdkAspectsMissing(Rule):
     recommendation = "Consider CDK Aspects for cross-cutting concerns like tagging and validation."
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        aspects = rg(repo_path, r'Aspects\.of|aspects\.', glob=code_glob(language))
+        aspects = rg(repo_path, pick(language, r'Aspects\.of|aspects\.', r'Aspects\.of|aspects\.', r'\bAspects[._][oO]f\s*\('), glob=code_glob(language))
         stacks = rg(repo_path, pick(language, r'extends\s+Stack|Stack\(', r'Stack\(', STACK_CLASS), glob=code_glob(language))
         out: List[Finding] = []
         if stacks and not aspects:
@@ -151,7 +151,7 @@ class CdkContextMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        context = rg(repo_path, r'node\.tryGetContext|try_get_context', glob=code_glob(language))
+        context = rg(repo_path, pick(language, r'node\.tryGetContext|try_get_context', r'node\.tryGetContext|try_get_context', r'[tT]ryGetContext\s*\('), glob=code_glob(language))
         stacks = rg(repo_path, pick(language, r'extends\s+Stack|Stack\(', r'Stack\(', STACK_CLASS), glob=code_glob(language))
         out: List[Finding] = []
         if stacks and not context:

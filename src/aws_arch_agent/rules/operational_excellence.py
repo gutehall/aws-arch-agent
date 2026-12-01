@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
-from aws_arch_agent.rules.cdk_patterns import JSII_LANGUAGES, construct, pick
+from aws_arch_agent.rules.cdk_patterns import JSII_LANGUAGES, construct, pick, prop
 from aws_arch_agent.tools.rg import rg
 
 
@@ -121,7 +121,7 @@ class ApiGatewayAccessLogs(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi|Stage)|RestApi|HttpApi)\(', r'(apigateway\.(RestApi|HttpApi|Stage)|RestApi|HttpApi)\(', lambda lang: construct(lang, "RestApi", "HttpApi", "Stage"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
-        logs = rg(repo_path, r'accessLogDestination|accessLogFormat|deployOptions.*accessLog', glob=code_glob(language))
+        logs = rg(repo_path, pick(language, r'accessLogDestination|accessLogFormat|deployOptions.*accessLog', r'accessLogDestination|accessLogFormat|deployOptions.*accessLog', lambda lang: "|".join((prop(lang, "accessLogDestination"), prop(lang, "accessLogFormat"), prop(lang, "deployOptions") + ".*[aA]ccessLog"))), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not logs:
             f, ln, txt = apis[0]
@@ -152,7 +152,7 @@ class AlbAccessLogs(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         alb_pat = pick(language, r'new\s+elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\(', r'elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\(', lambda lang: construct(lang, "ApplicationLoadBalancer", "NetworkLoadBalancer"))
         albs = rg(repo_path, alb_pat, glob=code_glob(language))
-        logs = rg(repo_path, r'logAccessLogs|accessLogging', glob=code_glob(language))
+        logs = rg(repo_path, pick(language, r'logAccessLogs|accessLogging', r'logAccessLogs|accessLogging', lambda lang: r"\.[lL]ogAccessLogs\s*\(|" + prop(lang, "accessLogging")), glob=code_glob(language))
         out: List[Finding] = []
         if albs and not logs:
             f, ln, txt = albs[0]
@@ -182,7 +182,7 @@ class CloudFrontAccessLogs(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
-        logs = rg(repo_path, r'loggingConfig|enableLogging|logBucket', glob=code_glob(language))
+        logs = rg(repo_path, pick(language, r'loggingConfig|enableLogging|logBucket', r'loggingConfig|enableLogging|logBucket', lambda lang: "|".join(prop(lang, p) for p in ("loggingConfig", "enableLogging", "logBucket"))), glob=code_glob(language))
         out: List[Finding] = []
         if distros and not logs:
             f, ln, txt = distros[0]
@@ -244,7 +244,7 @@ class RdsEnhancedMonitoring(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         dbs = rg(repo_path, rds_pat, glob=code_glob(language))
-        monitoring = rg(repo_path, r'monitoringInterval\s*:\s*Duration|enableEnhancedMonitoring', glob=code_glob(language))
+        monitoring = rg(repo_path, pick(language, r'monitoringInterval\s*:\s*Duration|enableEnhancedMonitoring', r'monitoringInterval\s*:\s*Duration|enableEnhancedMonitoring', lambda lang: prop(lang, "monitoringInterval") + ".*Duration|" + prop(lang, "enableEnhancedMonitoring")), glob=code_glob(language))
         out: List[Finding] = []
         if dbs and not monitoring:
             f, ln, txt = dbs[0]
@@ -365,7 +365,7 @@ class EventBridgeDlq(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         rule_pat = pick(language, r'new\s+events\.Rule\(', r'events\.Rule\(', lambda lang: construct(lang, "Rule"))
         rules = rg(repo_path, rule_pat, glob=code_glob(language))
-        dlq = rg(repo_path, r'deadLetterQueue\s*:|retryPolicy', glob=code_glob(language))
+        dlq = rg(repo_path, pick(language, r'deadLetterQueue\s*:|retryPolicy', r'deadLetterQueue\s*:|retryPolicy', lambda lang: "|".join(prop(lang, p) for p in ("deadLetterQueue", "retryPolicy"))), glob=code_glob(language))
         out: List[Finding] = []
         if rules and not dlq:
             f, ln, txt = rules[0]
@@ -422,7 +422,7 @@ class GlueJobMetrics(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         glue_pat = pick(language, r'new\s+glue\.(Job|CfnJob)\(', r'glue\.(Job|CfnJob)\(', lambda lang: construct(lang, "Job", "CfnJob"))
         jobs = rg(repo_path, glue_pat, glob=code_glob(language))
-        metrics = rg(repo_path, r'--enable-metrics|enableMetrics', glob=code_glob(language))
+        metrics = rg(repo_path, pick(language, r'--enable-metrics|enableMetrics', r'--enable-metrics|enableMetrics', lambda lang: "--enable-metrics|" + prop(lang, "enableMetrics")), glob=code_glob(language))
         out: List[Finding] = []
         if jobs and not metrics:
             f, ln, txt = jobs[0]
@@ -483,7 +483,7 @@ class CodePipelineNotifications(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         pipeline_pat = pick(language, r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(', r'codepipeline\.(Pipeline|CfnPipeline)\(', lambda lang: construct(lang, "Pipeline", "CfnPipeline"))
         pipelines = rg(repo_path, pipeline_pat, glob=code_glob(language))
-        notifications = rg(repo_path, r'notifyOn|onStateChange', glob=code_glob(language))
+        notifications = rg(repo_path, pick(language, r'notifyOn|onStateChange', r'notifyOn|onStateChange', r'\.[nN]otifyOn|\.[oO]nStateChange\s*\('), glob=code_glob(language))
         out: List[Finding] = []
         if pipelines and not notifications:
             f, ln, txt = pipelines[0]
@@ -514,7 +514,7 @@ class AppRunnerObservability(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         apprunner_pat = pick(language, r'new\s+apprunner\.(Service|CfnService)\(', r'apprunner\.(Service|CfnService)\(', lambda lang: construct(lang, "Service", "CfnService"))
         services = rg(repo_path, apprunner_pat, glob=code_glob(language))
-        observability = rg(repo_path, r'observabilityConfiguration|tracing', glob=code_glob(language))
+        observability = rg(repo_path, pick(language, r'observabilityConfiguration|tracing', r'observabilityConfiguration|tracing', lambda lang: prop(lang, "observabilityConfiguration") + "|[Tt]racing"), glob=code_glob(language))
         out: List[Finding] = []
         if services and not observability:
             f, ln, txt = services[0]
@@ -545,7 +545,7 @@ class GlueJobBookmarks(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         glue_pat = pick(language, r'new\s+glue\.(Job|CfnJob)\(', r'glue\.(Job|CfnJob)\(', lambda lang: construct(lang, "Job", "CfnJob"))
         jobs = rg(repo_path, glue_pat, glob=code_glob(language))
-        bookmarks = rg(repo_path, r'--job-bookmark-option.*enabled|jobBookmarksEncryption', glob=code_glob(language))
+        bookmarks = rg(repo_path, pick(language, r'--job-bookmark-option.*enabled|jobBookmarksEncryption', r'--job-bookmark-option.*enabled|jobBookmarksEncryption', lambda lang: "--job-bookmark-option.*enabled|" + prop(lang, "jobBookmarksEncryption")), glob=code_glob(language))
         out: List[Finding] = []
         if jobs and not bookmarks:
             f, ln, txt = jobs[0]
@@ -576,7 +576,7 @@ class CodeBuildLogging(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         codebuild_pat = pick(language, r'new\s+codebuild\.(Project|PipelineProject)\(', r'codebuild\.(Project|PipelineProject)\(', lambda lang: construct(lang, "Project", "PipelineProject"))
         projects = rg(repo_path, codebuild_pat, glob=code_glob(language))
-        logging = rg(repo_path, r'logging\s*:|cloudWatchLogs|s3Logs', glob=code_glob(language))
+        logging = rg(repo_path, pick(language, r'logging\s*:|cloudWatchLogs|s3Logs', r'logging\s*:|cloudWatchLogs|s3Logs', lambda lang: "|".join(prop(lang, p) for p in ("logging", "cloudWatchLogs", "s3Logs"))), glob=code_glob(language))
         out: List[Finding] = []
         if projects and not logging:
             f, ln, txt = projects[0]
@@ -662,7 +662,7 @@ class S3ReplicationMetrics(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         replication = rg(repo_path, r'replicationRule|replicationConfiguration|ReplicationRule', glob=code_glob(language))
-        metrics = rg(repo_path, r'ReplicationTime|replicationMetrics|metrics', glob=code_glob(language))
+        metrics = rg(repo_path, pick(language, r'ReplicationTime|replicationMetrics|metrics', r'ReplicationTime|replicationMetrics|metrics', lambda lang: "ReplicationTime|" + "|".join(prop(lang, p) for p in ("replicationMetrics", "metrics"))), glob=code_glob(language))
         out: List[Finding] = []
         if replication and not metrics:
             return [Finding(
