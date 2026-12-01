@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from aws_arch_agent.models import Finding
@@ -27,6 +28,14 @@ def filter_by_severity(findings: list[Finding], severity_threshold: str | None) 
         ) from None
     allowed = set(SEVERITY_ORDER[idx:])
     return [f for f in findings if f.severity in allowed]
+
+
+_FAILED_RULE = re.compile(r"^Rule (\S+) failed for ")
+
+
+def failed_rule_ids(warnings: list[str]) -> list[str]:
+    """The ids of the rules that raised during a scan, from run_all_rules warnings."""
+    return sorted({m.group(1) for w in warnings if (m := _FAILED_RULE.match(w))})
 
 
 def _finding_key(finding: Finding) -> tuple[str, str | None, int | None, str | None]:

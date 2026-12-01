@@ -194,6 +194,10 @@
   {% endif %}
 
 
+  {% for note in scan_notes %}
+  <p class="meta">{{ note }}</p>
+  {% endfor %}
+
   {% if warnings %}
   <section class="warnings-list">
     <h2>Analysis warnings</h2>

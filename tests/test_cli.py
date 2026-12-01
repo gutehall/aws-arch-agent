@@ -620,15 +620,27 @@ def test_v2_iac_cloudformation_with_config_templates_runs(tmp_path: Path) -> Non
     assert result.exit_code == 0, result.output
 
 
-def test_v2_auto_non_cdk_prints_a_note_and_keeps_exit_code(tmp_path: Path) -> None:
+def test_v2_auto_cloudformation_falls_back_to_v1(tmp_path: Path) -> None:
     _cfn_repo(tmp_path)
     out_file = tmp_path / "report.md"
     result = runner.invoke(app, [
         "--repo", str(tmp_path), "--mode", "v2", "--no-llm", "--no-synth", "--out", str(out_file),
     ])
     assert result.exit_code == 0, result.output
-    assert "V2 scans CDK only" in result.output
-    assert out_file.exists()
+    assert "scanning with V1 instead" in result.output
+    assert "Mode: v1" in result.output
+    assert "CF-" in out_file.read_text(encoding="utf-8")
+
+
+def test_v2_auto_terraform_runs_the_terraform_path(tmp_path: Path) -> None:
+    (tmp_path / "main.tf").write_text('resource "aws_s3_bucket" "b" {\n  bucket = "x"\n}\n', encoding="utf-8")
+    out_file = tmp_path / "report.md"
+    result = runner.invoke(app, [
+        "--repo", str(tmp_path), "--mode", "v2", "--no-llm", "--out", str(out_file),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "V2 scans it as with --iac terraform" in result.output
+    assert "CF-S3-" in out_file.read_text(encoding="utf-8")
 
 
 def test_v2_auto_cdk_has_no_note(tmp_path: Path) -> None:
@@ -639,7 +651,7 @@ def test_v2_auto_cdk_has_no_note(tmp_path: Path) -> None:
         "--out", str(tmp_path / "r.md"),
     ])
     assert result.exit_code == 0, result.output
-    assert "V2 scans CDK only" not in result.output
+    assert "Detected" not in result.output
 
 
 def test_v2_iac_cloudformation_with_templates_outside_repo(tmp_path: Path) -> None:

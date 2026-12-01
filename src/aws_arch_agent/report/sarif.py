@@ -121,6 +121,8 @@ def render_sarif(ctx: RepoContext, findings: list[Finding], warnings: list[str] 
         "results": results,
         "automationDetails": {"description": {"text": f"Scan of {ctx.repo_path}"}},
     }
+    if ctx.notes.get("rules_failed"):
+        run["properties"] = {"rulesFailed": list(ctx.notes["rules_failed"])}
 
     doc = {
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",

@@ -24,6 +24,10 @@ PRICES = {
     "elb:alb-hour": [0.0225, "Hrs"], "elb:alb-lcu": [0.008, "LCU-Hrs"], "elb:nlb-lcu": [0.006, "LCU-Hrs"],
     "vpce:gb": [0.01, "GB"], "sqs:standard-request": [0.0000004, "Requests"],
     "sqs:fifo-request": [0.0000005, "Requests"], "sns:request": [0.0000005, "Requests"],
+    # AWS Price List, us-east-1 (CloudFront: United States edge), 2026-11.
+    "cloudfront:us-gb-out": [0.085, "GB"], "cloudfront:us-https-request": [0.000001, "Requests"],
+    "cognito:lite-mau": [0.0055, "CognitoUserPoolsMAU"], "cognito:essentials-mau": [0.015, "CognitoUserPoolsMAU"],
+    "cognito:plus-mau": [0.02, "CognitoUserPoolsMAU"], "cloudtrail:data-event": [0.000001, "Events"],
 }
 
 
@@ -212,3 +216,41 @@ def test_fixed_and_usage_cost_are_kept_apart(tmp_path: Path) -> None:
 def test_non_finite_numbers_are_rejected(value: float) -> None:
     with pytest.raises(ConfigError, match="must be a number"):
         parse({"defaults": {"s3_bucket": {"storage_gb": value}}})
+
+
+@pytest.mark.parametrize("rtype, props, usage, usd", [
+    ("cloudfront_distribution", {}, {"monthly_data_transfer_gb": 1000, "monthly_requests": 10_000_000}, 95.0),
+    ("cognito_user_pool", {}, {"monthly_active_users": 20_000}, 300.0),  # Essentials is the default
+    ("cognito_user_pool", {"UserPoolTier": "LITE"}, {"monthly_active_users": 20_000}, 110.0),
+    ("cognito_user_pool", {"UserPoolTier": "PLUS"}, {"monthly_active_users": 20_000}, 400.0),
+    ("cloudtrail", {}, {"monthly_data_events": 50_000_000}, 50.0),
+])
+def test_cloudfront_cognito_and_cloudtrail_are_priced_from_usage(rtype: str, props: dict, usage: dict, usd: float) -> None:
+    est = estimates.usage_cost(_res(rtype, props), usage)
+    assert est is not None and est.monthly_cost_usd == pytest.approx(usd)
+
+
+def test_a_cognito_tier_from_a_variable_is_not_guessed() -> None:
+    res = Resource(type="cognito_user_pool", name="P", properties={}, unresolved=frozenset({"UserPoolTier"}))
+    assert estimates.usage_cost(res, {"monthly_active_users": 1000}) is None
+
+
+def test_a_stack_with_cloudfront_cognito_and_a_trail_is_priced_from_its_usage_file(tmp_path: Path) -> None:
+    doc = {"Resources": {
+        "Cdn": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {"Enabled": True}}},
+        "Users": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolTier": "LITE"}},
+        "Trail": {"Type": "AWS::CloudTrail::Trail", "Properties": {"IsLogging": True, "S3BucketName": "logs"}},
+    }}
+    template = tmp_path / "s.template.json"
+    profile = parse({"defaults": {
+        "cloudfront_distribution": {"monthly_data_transfer_gb": 100},
+        "cognito_user_pool": {"monthly_active_users": 1000},
+        "cloudtrail": {"monthly_data_events": 1_000_000},
+    }}, "usage.yaml")
+    with stack_cost.collect(stack_cost.FinOps(usage=profile)):
+        stack_cost.record(template, resources_from_cf_template(template, doc))
+        cost = stack_cost.summary([])
+    assert cost is not None
+    priced = {r["name"]: r["monthly_usd"] for r in cost["resources"]}
+    assert priced == {"Cdn": pytest.approx(8.5), "Users": pytest.approx(5.5), "Trail": pytest.approx(1.0)}
+    assert not {"AWS::CloudFront::Distribution", "AWS::Cognito::UserPool", "AWS::CloudTrail::Trail"} & set(cost["not_priced"])

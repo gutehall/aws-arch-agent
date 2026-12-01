@@ -17,28 +17,55 @@ DEFAULT_EXCLUDES = [
 SCANNED_SUFFIXES = {".ts", ".js", ".py", ".json", ".yaml", ".yml", ".md", ".template", ".tf"}
 
 
-def walk_files(repo_path: Path, max_files: int = 400) -> Tuple[List[Path], bool]:
-    """Relevant files under repo_path in name order, up to max_files, and whether the limit cut the walk short.
+DEFAULT_MAX_FILES = 400
+
+# Bytes read from a file to tell whether it is infrastructure code, when the walk is over the cap.
+_SNIFF_BYTES = 65_536
+_IAC_NAMES = {"cdk.json", "samconfig.toml", "template.yaml", "template.yml"}
+_IAC_SUFFIXES = {".tf", ".template"}
+_TEMPLATE_MARKERS = ("AWSTemplateFormatVersion", "AWS::")
+_CDK_MARKERS = ("aws-cdk-lib", "@aws-cdk/", "aws_cdk")
+
+
+def is_iac_path(path: Path) -> bool:
+    """True when path looks like infrastructure code: Terraform, a CloudFormation template, or a CDK app."""
+    suffix = path.suffix.lower()
+    if suffix in _IAC_SUFFIXES or path.name.lower() in _IAC_NAMES:
+        return True
+    if suffix in {".yaml", ".yml", ".json"}:
+        markers: tuple[str, ...] = _TEMPLATE_MARKERS
+    elif suffix in {".ts", ".js", ".py"}:
+        markers = _CDK_MARKERS
+    else:
+        return False
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(_SNIFF_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(marker in head for marker in markers)
+
+
+def walk_files(repo_path: Path, max_files: int = DEFAULT_MAX_FILES) -> Tuple[List[Path], bool]:
+    """Relevant files under repo_path, up to max_files, and whether the limit left files out.
 
     Entries are sorted by name at every directory level, so the same repo yields the same
-    files on every OS and filesystem.
+    files on every OS and filesystem. When the repo has more than max_files, infrastructure
+    code (``is_iac_path``) is kept first and the rest of the budget is filled in name order,
+    so a template or stack that sorts late is still scanned.
     """
     files: List[Path] = []
-    truncated = False
 
     def should_skip_dir(dir_path: Path) -> bool:
         dir_name = dir_path.name
         return dir_name in DEFAULT_EXCLUDES or dir_name.startswith(".")
 
     def walk(path: Path) -> None:
-        nonlocal truncated
         try:
             entries = sorted(path.iterdir(), key=lambda p: p.name)
         except (PermissionError, OSError):
             return  # skip directories we can't read
         for p in entries:
-            if truncated:
-                return
             try:
                 is_dir = p.is_dir()
                 is_link = p.is_symlink()
@@ -52,14 +79,19 @@ def walk_files(repo_path: Path, max_files: int = 400) -> Tuple[List[Path], bool]
                     walk(p)
                 continue
             if p.suffix.lower() in SCANNED_SUFFIXES:
-                if len(files) >= max_files:
-                    truncated = True  # a further file exists past the limit
-                    return
                 files.append(p)
 
     root = repo_path.resolve()
     walk(repo_path)
-    return files, truncated
+    if len(files) <= max_files:
+        return files, False
+    preferred = [p for p in files if is_iac_path(p)][:max_files]
+    keep = set(preferred)
+    for p in files:
+        if len(keep) >= max_files:
+            break
+        keep.add(p)
+    return [p for p in files if p in keep], True
 
 
 def resolves_inside(path: Path, root: Path) -> bool:
@@ -71,7 +103,7 @@ def resolves_inside(path: Path, root: Path) -> bool:
     return True
 
 
-def iter_files(repo_path: Path, max_files: int = 400) -> List[Path]:
+def iter_files(repo_path: Path, max_files: int = DEFAULT_MAX_FILES) -> List[Path]:
     """Relevant files (TS, JS, PY, JSON, YAML, MD, CloudFormation, Terraform) under repo_path, up to max_files."""
     return walk_files(repo_path, max_files)[0]
 
@@ -87,8 +119,8 @@ def truncation_message(notes: Dict[str, Any]) -> str | None:
         return None
     limit = notes.get("max_files")
     return (
-        f"File walk stopped at --max-files {limit}: files past that were not scanned. "
-        "Raise --max-files to scan the whole repo."
+        f"File walk stopped at --max-files {limit}: infrastructure code was kept first, "
+        "and the other files past that were not scanned. Raise --max-files to scan the whole repo."
     )
 
 

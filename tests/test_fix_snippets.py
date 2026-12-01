@@ -9,7 +9,7 @@ import pytest
 from aws_arch_agent.agent.v1 import analyze_v1
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.cf_template import CHECK_PROPERTIES, run_cf_rules_from_paths
-from aws_arch_agent.rules.fix_snippets import SNIPPETS, attach_fixes, strip_cdk_hint
+from aws_arch_agent.rules.fix_snippets import SNIPPETS, attach_cdk_fixes, attach_fixes, strip_cdk_hint
 from aws_arch_agent.tools.cfn_yaml import load_cfn_yaml
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -126,3 +126,41 @@ def test_security_group_fix_matches_the_resource_shape() -> None:
         [_finding("CF-SG-001", "aws_security_group_rule.rdp (aws_security_group_rule)")], "terraform"
     )[0]
     assert tf.suggested_code.startswith('resource "aws_security_group_rule" "rdp" {')
+
+
+def _synth_finding(rule_id: str, rtype: str, name: str = "UploadsBucket1A2B3C4D") -> Finding:
+    return Finding(id=rule_id, title="t", severity="High", recommendation="Fix it. In CDK: x.",
+                   evidence=f"{name} ({rtype})")
+
+
+@pytest.mark.parametrize(("language", "expected"), [
+    ("typescript", "new s3.Bucket(this, '...', {\n  enforceSSL: true,\n});"),
+    ("python", 's3.Bucket(self, "...",\n    enforce_ssl=True,\n)'),
+])
+def test_cdk_fix_is_written_in_the_app_language(language: str, expected: str) -> None:
+    finding = _synth_finding("CF-S3-005", "AWS::S3::Bucket")
+    attach_cdk_fixes([finding], language)
+    assert finding.suggested_code is not None
+    assert finding.suggested_code.endswith(expected)
+    assert "UploadsBucket1A2B3C4D" in finding.suggested_code
+    assert "In CDK:" in finding.recommendation  # the hint stays for CDK
+
+
+def test_cdk_fix_picks_the_construct_for_the_resource_type() -> None:
+    cluster = _synth_finding("CF-RDS-005", "AWS::RDS::DBCluster", "Db")
+    instance = _synth_finding("CF-RDS-005", "AWS::RDS::DBInstance", "Db")
+    attach_cdk_fixes([cluster, instance], "typescript")
+    assert "rds.DatabaseCluster" in (cluster.suggested_code or "")
+    assert "rds.DatabaseInstance" in (instance.suggested_code or "")
+
+
+def test_cdk_fix_skips_unknown_languages_and_rules_outside_the_first_set() -> None:
+    unknown = _synth_finding("CF-S3-005", "AWS::S3::Bucket")
+    other = _synth_finding("CF-LAM-001", "AWS::Lambda::Function")
+    attach_cdk_fixes([unknown], "unknown")
+    attach_cdk_fixes([other], "typescript")
+    assert unknown.suggested_code is None and other.suggested_code is None
+    # A cluster has no publiclyAccessible prop: no snippet rather than a wrong one.
+    cluster = _synth_finding("CF-RDS-004", "AWS::RDS::DBCluster", "Db")
+    attach_cdk_fixes([cluster], "typescript")
+    assert cluster.suggested_code is None

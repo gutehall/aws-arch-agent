@@ -98,7 +98,8 @@ def _fallback_search(
     if allowed is not None:
         all_files = [repo_path / rel for rel in sorted(allowed)]
     else:
-        all_files = iter_files(repo_path, max_files=1000)
+        # Same walk and cap as a scan, so a run without ripgrep sees the same files.
+        all_files = iter_files(repo_path)
     
     # Filter by extension based on glob
     if glob == "**/*.ts":

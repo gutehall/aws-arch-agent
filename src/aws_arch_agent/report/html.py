@@ -11,6 +11,7 @@ from jinja2.sandbox import SandboxedEnvironment
 
 from aws_arch_agent.models import Finding, RepoContext
 from aws_arch_agent.report.docs import doc_links
+from aws_arch_agent.report.scan_notes import scan_notes
 from aws_arch_agent.report.markdown import estimate_lines, price_line, suppression_text
 from aws_arch_agent.report.summary import build_summary, pillar_line, theme_counts
 from aws_arch_agent.rules import lenses, well_architected
@@ -116,6 +117,7 @@ def render_html(
         repo=ctx.repo_path,
         source=ctx.source,
         files_scanned=ctx.files_scanned,
+        scan_notes=scan_notes(ctx.notes),
         prices=price_line(ctx),
         cost=ctx.notes.get("cost") if isinstance(ctx.notes.get("cost"), dict) else None,
         cost_hint=ctx.notes.get("cost_hint"),

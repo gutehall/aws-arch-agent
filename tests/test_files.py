@@ -61,3 +61,36 @@ def test_cli_reports_truncation_without_failing(tmp_path: Path) -> None:
     )
     notes = json.loads(out.read_text(encoding="utf-8"))["context"]["notes"]
     assert notes["files_truncated"] is True and notes["max_files"] == 2
+
+
+def test_walk_keeps_infrastructure_code_that_sorts_late(tmp_path: Path) -> None:
+    for i in range(5):
+        (tmp_path / f"a{i}.md").write_text("notes", encoding="utf-8")
+    (tmp_path / "zz").mkdir()
+    (tmp_path / "zz" / "main.tf").write_text('resource "aws_s3_bucket" "b" {}', encoding="utf-8")
+    (tmp_path / "zz" / "stack.yaml").write_text("Resources:\n  B:\n    Type: AWS::S3::Bucket\n", encoding="utf-8")
+    (tmp_path / "zz" / "app.ts").write_text("import * as cdk from 'aws-cdk-lib';", encoding="utf-8")
+    files, truncated = walk_files(tmp_path, max_files=4)
+    names = [p.name for p in files]
+    assert truncated
+    assert {"main.tf", "stack.yaml", "app.ts"} <= set(names)
+    assert names == ["a0.md", "app.ts", "main.tf", "stack.yaml"]
+
+
+def test_walk_under_the_cap_is_not_truncated(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("x", encoding="utf-8")
+    assert walk_files(tmp_path, max_files=1) == ([tmp_path / "a.md"], False)
+
+
+def test_fail_on_truncation_exits_one(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for i in range(3):
+        (repo / f"s{i}.ts").write_text("export {};", encoding="utf-8")
+    html = tmp_path / "r.html"
+    result = CliRunner().invoke(
+        app, ["--repo", str(repo), "--no-llm", "--max-files", "2", "--fail-on-truncation",
+              "--format", "html", "--out", str(html)],
+    )
+    assert result.exit_code == 1, result.output
+    assert "File walk stopped at --max-files 2" in html.read_text(encoding="utf-8")

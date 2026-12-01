@@ -561,10 +561,11 @@ def test_apply_sets_the_same_verdict_on_identical_findings() -> None:
 # V2
 
 
-def test_v2_full_is_one_call_per_non_empty_pillar_and_none_for_merge(tmp_path: Path, monkeypatch) -> None:
+def test_v2_full_judges_every_batch_of_each_pillar_and_none_for_merge(tmp_path: Path, monkeypatch) -> None:
     fake = _use(monkeypatch, _all("confirm"))
     _report, ctx, findings, _w = analyze_v2(_repo(tmp_path), skip_synth=True)
-    assert len(fake.prompts) == 6  # the fixture has findings in all six pillars
+    # All six pillars have findings, and the busy ones take more than one batch.
+    assert len(fake.prompts) > 6
     assert set(fake.systems) == {VERDICT_SYSTEM}
     assert all(len(_ids(p)) <= 20 for p in fake.prompts)
     judged = [i for p in fake.prompts for i in _ids(p)]
@@ -582,13 +583,14 @@ def test_v2_full_skips_empty_pillars(tmp_path: Path, monkeypatch) -> None:
     assert len(fake.prompts) == 1
 
 
-def test_v2_compact_is_one_batch_highest_severity_first(tmp_path: Path, monkeypatch) -> None:
+def test_v2_compact_judges_every_batch_highest_severity_first(tmp_path: Path, monkeypatch) -> None:
     fake = _use(monkeypatch, _all("confirm"))
     _report, ctx, findings, _w = analyze_v2(_repo(tmp_path), skip_synth=True, llm_mode="compact")
-    assert len(fake.prompts) == 1
+    assert 1 < len(fake.prompts) <= MAX_VERDICT_BATCHES
     ids = _ids(fake.prompts[0])
     assert len(ids) == 20 and ids[0].startswith("SEC-")
-    assert sum(1 for f in findings if f.verdict) == 20
+    judged = [i for p in fake.prompts for i in _ids(p)]
+    assert len(judged) == len(set(judged)) > 20
     assert ctx.llm.status == "ok"
 
 
@@ -605,7 +607,9 @@ def test_v2_a_failed_pillar_keeps_the_other_pillars_verdicts(tmp_path: Path, mon
     fake = _use(monkeypatch, reply)
     report, ctx, findings, _w = analyze_v2(_repo(tmp_path), skip_synth=True)
     assert ctx.llm.status == "partial"
-    assert ctx.llm.line == "LLM: partial (5 of 6 calls answered; model reply was not JSON)"
+    answered, total = map(int, re.match(r"LLM: partial \((\d+) of (\d+) calls answered; model reply was not JSON\)$",
+                                        ctx.llm.line).groups())
+    assert answered == total - 1  # the Security pillar stops at its first failed batch
     assert not any(f.verdict for f in findings if f.category == "Security")
     assert any(f.verdict for f in findings if f.category != "Security")
     assert "LLM verdict" in report
@@ -787,3 +791,29 @@ def test_a_short_context_gets_smaller_batches_that_fit(tmp_path: Path) -> None:
     assert len(prompt) <= budget
     for card in cards[:size]:
         assert f"Recommendation: {card.recommendation}" in prompt
+
+
+@pytest.mark.parametrize(("label", "gate", "code"), [
+    ("false_positive", "any", 1),  # the default: verdicts never change the exit code
+    ("false_positive", "unsure", 0),
+    ("unsure", "unsure", 1),
+    ("unsure", "confirm", 0),
+    ("confirm", "confirm", 1),
+])
+def test_fail_on_verdict_is_opt_in(tmp_path: Path, monkeypatch, label: str, gate: str, code: int) -> None:
+    repo = _repo(tmp_path)
+    # One rule, so every finding fits in the judged batches.
+    (repo / ".aws-arch-agent.json").write_text(json.dumps({"rules": {"include": ["SEC-001"]}}), encoding="utf-8")
+    args = ["--repo", str(repo), "--fail-on", "low", "--out", str(tmp_path / "r.md")]
+    if gate != "any":
+        args += ["--fail-on-verdict", gate]
+    result = _cli(args, monkeypatch, _all(label))
+    assert result.exit_code == code, result.output
+
+
+def test_fail_on_verdict_keeps_unjudged_findings_in_the_gate(tmp_path: Path, monkeypatch) -> None:
+    repo = _repo(tmp_path)
+    args = ["--repo", str(repo), "--fail-on", "low", "--fail-on-verdict", "confirm",
+            "--out", str(tmp_path / "r.md")]
+    result = _cli(args, monkeypatch, lambda _p: _ok("not json"))
+    assert result.exit_code == 1, result.output

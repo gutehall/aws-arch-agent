@@ -274,8 +274,28 @@ def merge_into_baseline(
     existing: set[Fingerprint],
     findings: list[Finding],
 ) -> set[Fingerprint]:
-    """Add all current findings to the baseline set."""
-    updated = set(existing)
+    """Add all current findings to the baseline set.
+
+    A legacy entry (``match_file``) is replaced by the fingerprints of the current findings it
+    matched, so the rewritten file accepts those findings and no others."""
+    updated = {fp for fp in existing if not fp.match_file}
     for f in findings:
         updated.add(finding_fingerprint(f))
     return updated
+
+
+def legacy_entries(baseline: set[Fingerprint]) -> int:
+    """How many entries are the older line-only form, which accepts every finding of its rule
+    in its file."""
+    return sum(1 for fp in baseline if fp.match_file)
+
+
+def legacy_warning(count: int) -> str | None:
+    """The load-time warning for line-only baseline entries, or None when there are none."""
+    if not count:
+        return None
+    return (
+        f"Baseline: {count} entr{'y' if count == 1 else 'ies'} stored a line and no evidence, so "
+        "each accepts every finding of its rule in its file, new ones too. Run --update-baseline "
+        "to rewrite them with evidence hashes (only the findings they accept now are kept)."
+    )

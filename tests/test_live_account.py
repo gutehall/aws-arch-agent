@@ -86,13 +86,19 @@ def _ids(findings: list) -> set[str]:
     return {f.id for f in findings}
 
 
-def test_security_hub_on_clears_the_rules_it_backs(tmp_path: Path) -> None:
+def _drift(findings: list, rule_id: str) -> bool:
+    return any(f.id == rule_id and f.recommendation.startswith("Live account: this control is on")
+               for f in findings)
+
+
+def test_security_hub_on_keeps_the_asked_org_findings_as_drift(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _r, _c, plain, _w = analyze_v1(repo, use_llm=False, rules_org=True)
     assert {"SEC-026", "REPO-136"} <= _ids(plain)  # the org rules fire with no Security Hub in the repo
     facts = account.read(_factory(_account({"HubArn": "arn"})))
     _r, ctx, findings, warnings = analyze_v1(repo, use_llm=False, rules_org=True, account_facts=facts)
-    assert not {"SEC-026", "REPO-136", "REPO-162", "REPO-163"} & _ids(findings)
+    # rules.org asked whether the repo defines them: the IaC gap stays, marked as drift.
+    assert all(_drift(findings, r) for r in {"SEC-026", "REPO-136"} & _ids(plain))
     assert facts.enabled == {"SEC-026", "REPO-136", "REPO-162", "REPO-163"} | _LATE_ON
     assert ctx.notes["live_account"]["enabled"] == [
         "ACCT-001", "ACCT-002", "ACCT-003", "ACCT-004", "COST-018", "REPO-069", "REPO-136", "REPO-162",
@@ -445,15 +451,16 @@ _NO_EXPORT = {"cur": {"describe_report_definitions": {"ReportDefinitions": []}},
               "bcm_data_exports": {"list_exports": {"Exports": []}}}
 
 
-def test_services_on_clear_their_rules(tmp_path: Path) -> None:
+def test_services_on_keep_their_iac_findings_as_drift(tmp_path: Path) -> None:
     repo = _cf_repo(tmp_path, _BUCKET)
+    _r, _c, plain, _w = analyze_v1(repo, use_llm=False, rules_org=True)
     facts = account.read(_factory(_account({"HubArn": "arn"})))
     _r, ctx, findings, warnings = analyze_v1(repo, use_llm=False, rules_org=True, account_facts=facts)
-    assert not {"SEC-065", "COST-018", "ACCT-004", "REPO-069"} & _ids(findings)
+    assert "ACCT-004" not in _ids(findings)  # a live-only control that is on has no finding
     assert {"SEC-065", "COST-018", "ACCT-004", "REPO-069"} <= facts.enabled
+    for rid in {"SEC-065", "COST-018", "REPO-069"} & _ids(plain):
+        assert _drift(findings, rid), rid
     assert "ACCT-004" in ctx.rules_run
-    cost3 = next(a for a in answers(findings, ctx.rules_run) if a.question.id == "COST 3")
-    assert "COST03-BP01" not in cost3.not_checked
     assert warnings == []
 
 
@@ -497,13 +504,13 @@ def test_no_export_with_rules_org_reports_repo_069_once(tmp_path: Path) -> None:
     assert "REPO-069" in _ids(findings) and "ACCT-004" not in _ids(findings)
 
 
-def test_an_export_clears_repo_069_under_rules_org(tmp_path: Path) -> None:
+def test_an_export_marks_repo_069_as_drift_under_rules_org(tmp_path: Path) -> None:
     repo = _cf_repo(tmp_path, _RDS)
     _r, _c, plain, _w = analyze_v1(repo, use_llm=False, rules_org=True)
     assert "REPO-069" in _ids(plain)
     facts = account.read(_factory(_late(rds=_RDS_RESERVED)))
     _r, _c, findings, _w = analyze_v1(repo, use_llm=False, rules_org=True, account_facts=facts)
-    assert "REPO-069" not in _ids(findings)
+    assert _drift(findings, "REPO-069")
 
 
 def test_denied_service_reads_are_warnings_not_findings(tmp_path: Path) -> None:

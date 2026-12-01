@@ -174,7 +174,7 @@ def test_reports_show_the_cost_section(tmp_path: Path) -> None:
     assert f"| **Total** | | 6 | **${total:,.2f}** |" in md
     assert "Top 5 resources by estimated cost:" in md
     # One line instead of a type-by-type list; JSON keeps the counts.
-    assert "No cost model yet: CloudFront traffic, Cognito monthly active users, CloudTrail data events." in md
+    assert "No cost model yet: Fargate Spot, Auto Scaling mixed instances policies, Aurora storage." in md
     assert "Not priced (usage-based" not in md
     assert f"Region us-east-1, AWS prices of {pricing.snapshot_date('us-east-1')}." in md
 
@@ -189,7 +189,7 @@ def test_reports_show_the_cost_section(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     html = out_html.read_text(encoding="utf-8")
     assert "Estimated monthly cost (estimate)" in html and f"${total:,.2f}" in html
-    assert "No cost model yet: CloudFront traffic" in html and "AWS::Lambda::Function ×1" not in html
+    assert "No cost model yet: Fargate Spot" in html and "AWS::Lambda::Function ×1" not in html
 
 
 def test_region_changes_the_total(tmp_path: Path) -> None:
@@ -279,7 +279,7 @@ def test_wiring_is_free_and_flat_priced_resources_add_their_price(tmp_path: Path
     # Alarm 0.10, high-resolution 0.30, web ACL 5 + 3 rules, the fourth dashboard 3.
     assert priced == {"Alarm": 0.1, "FastAlarm": 0.3, "Acl": 8.0, "Dash3": 3.0}
     assert cost["total_monthly_usd"] == 11.4
-    assert "CloudFront traffic" in cost["not_modelled"]
+    assert "Aurora storage" in cost["not_modelled"] and "CloudFront" not in cost["not_modelled"]
 
 
 def test_terraform_web_acl_prices_each_rule(tmp_path: Path) -> None:

@@ -311,7 +311,7 @@ def _template_repo(root: Path) -> str:
     return str(infra)
 
 
-def _fake_synth(repo_path: Path, language: str = "typescript") -> tuple[int, str, str]:
+def _fake_synth(repo_path: Path, language: str = "typescript", **_k: object) -> tuple[int, str, str]:
     out = repo_path / "cdk.out"
     out.mkdir(exist_ok=True)
     resources = {
@@ -368,7 +368,7 @@ def test_a_static_finding_a_hidden_template_finding_covers_stays_dropped(tmp_pat
     static_finding = Finding(id=next(iter(covered)), title="t", severity="High", category="Security",
                              file="lib/stack.ts", line=1, recommendation="r")
     monkeypatch.setattr(v2_graph, "run_all_rules", lambda *_a, **_k: ([static_finding], []))
-    monkeypatch.setattr(v2_graph, "run_cf_rules", lambda *_a, **_k: [template_finding])
+    monkeypatch.setattr(v2_graph, "run_cf_rules_from_paths", lambda *_a, **_k: [template_finding])
     _r, _c, shown, _w = analyze_v2(tmp_path, use_llm=False, severity_threshold="High")
     assert shown == []
 

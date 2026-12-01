@@ -43,6 +43,8 @@ CI runs all of these on push/PR to `main` or `master`, plus V1/V2 dogfood scans.
 
 ### Optional pre-commit hooks
 
+To use the scan as a hook in another repo, see [pre-commit hook](docs/REFERENCE.md#pre-commit-hook) in the reference. `.pre-commit-hooks.yaml` defines it.
+
 A [`.pre-commit-config.yaml`](.pre-commit-config.yaml) is included. It runs the scan before each commit and rejects commit messages that contain a DM3 tracker ID such as `DM3-123`. Install and enable both:
 
 ```bash

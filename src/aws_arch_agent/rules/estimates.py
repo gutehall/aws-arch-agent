@@ -13,6 +13,7 @@ from typing import Any
 
 from aws_arch_agent.models import Finding
 from aws_arch_agent.pricing import Price, current_region, price
+from aws_arch_agent.pricing.catalog import COGNITO_TIERS
 
 HOURS_PER_MONTH = 730
 # gp3 includes 3,000 IOPS; a gp2 volume has 3 IOPS per GiB, so above 1,000 GiB gp2 has more
@@ -835,6 +836,19 @@ def usage_cost(res: Any, usage: dict[str, Any], label: str = "Usage assumed") ->
                           "FIFO requests" if fifo else "requests"))
     elif res.type == "sns_topic" and get("monthly_requests") is not None:
         parts.append(_per("sns:request", get("monthly_requests"), "publish requests"))
+    elif res.type == "cloudfront_distribution":
+        # United States edge rates; other price classes cost more per GB.
+        if get("monthly_data_transfer_gb") is not None:
+            parts.append(_per("cloudfront:us-gb-out", get("monthly_data_transfer_gb"), "GB out (US edge rate)"))
+        if get("monthly_requests") is not None:
+            parts.append(_per("cloudfront:us-https-request", get("monthly_requests"), "HTTPS requests (US edge rate)"))
+    elif res.type == "cognito_user_pool" and get("monthly_active_users") is not None:
+        tier = props.get("UserPoolTier", "ESSENTIALS")  # the default for a new user pool
+        if "UserPoolTier" in res.unresolved or not isinstance(tier, str) or tier.lower() not in COGNITO_TIERS:
+            return None
+        parts.append(_per(f"cognito:{tier.lower()}-mau", get("monthly_active_users"), f"MAU ({tier.lower()} tier)"))
+    elif res.type == "cloudtrail" and get("monthly_data_events") is not None:
+        parts.append(_per("cloudtrail:data-event", get("monthly_data_events"), "data events"))
     est = _usage_sum(parts, stated, label)
     count = getattr(res, "count", 1)
     if est is None or est.monthly_cost_usd is None or count == 1:

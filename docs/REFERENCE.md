@@ -9,14 +9,19 @@ The agent covers all six AWS Well-Architected pillars. Static and CloudFormation
 | `--repo`, `-r` | — | Path to repo (required unless `--templates` is set; then repo defaults to templates path) |
 | `--out`, `-o` | `report.<ext>` | Output report path. The default follows the format: `report.html`, `report.md`, `report.json`, `report.sarif` or `report.codequality.json`. Without `--format` (flag or config), its suffix picks the format |
 | `--mode` | `auto` | `auto`: `v2` for a CDK app (a `cdk.json` at the repo root) when the `v2` extra and Node.js (`npx`) are installed, or when `--templates` is passed; otherwise `v1`, with a console note when a CDK repo stays on `v1` (`--no-synth` also keeps CDK on `v1`). `v1` (rules + optional [LLM review](#llm-review)) or `v2` (multi-agent + synth) |
-| `--iac` | `auto` | IaC source: `auto`, `cdk`, `cloudformation`, or `terraform`. `auto` detects it: CDK wins when `cdk.json` or a CDK package is present; otherwise CloudFormation templates (`AWSTemplateFormatVersion` or an `AWS::` resource) and Terraform (`*.tf`, `*.tf.json`) are detected, and both together are `mixed`. An explicit source with no matching files exits 1 (`cdk` needs `cdk.json`, a CDK package, `bin/*.ts`, or `app.py`). With `--mode v2`, `terraform` runs the same HCL scan as V1 with no synth, and `cloudformation` without `--templates` (flag or config `templates`) exits 1 |
+| `--iac` | `auto` | IaC source: `auto`, `cdk`, `cloudformation`, or `terraform`. `auto` detects it: CDK wins when `cdk.json` or a CDK package is present; otherwise CloudFormation templates (`AWSTemplateFormatVersion` or an `AWS::` resource) and Terraform (`*.tf`, `*.tf.json`) are detected, and both together are `mixed`. An explicit source with no matching files exits 1 (`cdk` needs `cdk.json`, a CDK package, `bin/*.ts`, or `app.py`). With `--mode v2`, `terraform` runs the same HCL scan as V1 with no synth, and `cloudformation` without `--templates` (flag or config `templates`) exits 1. With `--mode v2` and `auto`, a detected Terraform repo takes the `terraform` path, and a detected CloudFormation or `mixed` repo with no `--templates` falls back to V1; the console says which |
 | `--tf-plan` | — | `terraform show -json` output (a plan or a state). Terraform scans only (V1, and V2 with `--iac terraform`). Known planned values replace arguments that depend on `var`, `local`, or another expression, by resource address. Unknown values stay unresolved. Each planned instance of a `count` or `for_each` resource is its own resource, named as the plan names it (`aws_db_instance.db[0]`, `aws_s3_bucket.b["logs"]`), and a finding can land on any of them. Data source values come from the plan's prior state. Local child modules at any depth get their planned values too: each module call (`module.vpc`, `module.vpc.module.subnets`) is scanned with its own values, and a module call with `count` or `for_each` once per planned instance (`module.vpc[0]`). A finding the calls share is reported once. A split S3 or ECR settings resource (versioning, encryption, lifecycle, scanning) aimed at a `count` or `for_each` bucket or repository is tied to each instance it names. With one root module, the plan applies to it wherever the plan file is. With several, it applies to the one that holds the plan file. A missing or unreadable plan, or a plan that matches no root module, is a report warning (exit 2) and the scan runs without it. `--tf-plan` on a repo that is not a Terraform scan is a report warning |
-| `--max-files` | `400` | Cap on files walked. Rules search only these files. The walk is sorted per directory, so the same repo gives the same files on every run and OS. A walk that hits the cap prints a console note, adds a note to the Markdown metadata, and records `files_truncated` and `max_files` in the JSON `context.notes`. The exit code does not change |
+| `--max-files` | `400` | Cap on files walked. Rules search only these files, with or without ripgrep installed. The walk is sorted per directory, so the same repo gives the same files on every run and OS. Over the cap, infrastructure code is kept first (`*.tf`, `*.template`, `cdk.json`, YAML or JSON with `AWSTemplateFormatVersion` or `AWS::`, TS, JS or Python importing the CDK), and the rest of the budget is filled in name order. A walk that hits the cap prints a console note, adds a note to the Markdown and HTML metadata, and records `files_truncated` and `max_files` in the JSON `context.notes`. The exit code does not change unless `--fail-on-truncation` is set |
+| `--fail-on-truncation` | off | Exit 1 when the walk hit `--max-files`, so part of the repo was not scanned |
+| `--fail-on-verdict` | `any` | Which LLM verdicts still count for `--fail-on`. `any` keeps the default: a verdict never changes the exit code. `unsure` drops findings labelled likely false positive from the gate; `confirm` keeps only confirmed findings. A finding with no verdict (no LLM, a failed call, or past the 100-finding cap) always counts. The report, baseline and SARIF still list every finding |
+| `--synth-app` | the repo root | V2: a CDK app directory under `--repo` to synth (repeatable), for a monorepo with more than one `cdk.json`. Each app writes its own `cdk.out`, and the template checks and cost run on all of them. Replaces config `synth.apps`; config `synth.stacks` picks the stack ids. See [CONFIG.md](CONFIG.md) |
+| `--changed-since` | off | Git ref, for example `origin/main`. Only findings in files changed since the merge base with that ref (committed, uncommitted, or new and not ignored) count for `--fail-on`. Findings with no file never count. Rules still read the whole repo, so a check that looks across files stays correct. The Markdown report opens with a `## New: ...` list and the JSON report gets a `delta` object (`scope`, `findings`). With `--enforce-baseline` the list holds the findings that are new since the baseline, and with both, the new ones in changed files |
+| `--strict-rules` | off | Exit 1 when any rule raised during the scan, so its findings are missing. Without it a crashed rule is a report warning (exit 2 when no gate failed). The failed rule ids are listed in the JSON `context.notes.rules_failed` and the SARIF run's `properties.rulesFailed` either way |
 | `--config` | (auto-detect) | Path to config file |
 | `--format`, `-f` | `html` | `html`, `markdown`, `json`, `sarif`, or `codequality` ([GitLab Code Quality](#gitlab-code-quality)). Without the flag or config `format`, the `--out` suffix picks it (`.md`, `.json`, `.sarif`, `.html`, `.codequality.json`), else `html`. `html` writes one self-contained page (inline CSS and script, no external assets, dark theme) to open in a browser. Each finding links to AWS documentation. With `--enforce-baseline` it labels each finding Accepted or New. An unknown format fails the run and writes no report |
 | `--summary-out` | none | Also write the Markdown report to this path, from the same scan, for a CI job summary. The exit code, `--fail-on` and the LLM are the main run's. When `--format` is `markdown` it is the same text as `--out`. A missing parent directory, or the same path as `--out` with another format, fails the run before the scan and writes no report |
 | `--fail-on` | `none` | Exit 1 if any finding at or above: `high`, `medium`, `low`, `none` |
-| `--live-account` | off | Read the AWS account with read-only describe and list calls, for the org-gated controls an app repo cannot show: Security Hub and its standards (`SEC-026`, `REPO-136`, `REPO-162`), GuardDuty (`SEC-027`), CloudTrail (`OPS-001`), AWS Config (`OPS-014`), AWS Budgets (`COST-014`), IAM Access Analyzer (`REPO-141`), Inspector (`REPO-145`), and GuardDuty or Security Hub (`REPO-163`). Purchases a template never holds are read only when the scan has the compute they cover: active RDS Reserved Instances (`COST-005`, for an RDS instance or cluster), active ElastiCache reserved nodes (`COST-009`, for an ElastiCache cluster or replication group), and an active Savings Plan (`COST-016`, for an EC2 instance, Auto Scaling group, Lambda function or ECS service). An active purchase drops the finding; none adds the finding under the rule id; a purchase that could not be read (no billing permission) is a report warning, not a finding. With no matching compute the purchase API is not called. Account-level FSBP controls are read on every scan, each off control a finding: account S3 Block Public Access with all four settings on (`ACCT-001`, FSBP S3.1), EBS encryption by default in the Region (`ACCT-002`, EC2.7), and an IAM password policy that requires upper and lower case, numbers and symbols, at least 14 characters, 24 remembered passwords and expiry within 90 days (`ACCT-003`, IAM.7 with the CIS IAM.15 and IAM.16 minimums). Also read on every scan: a Macie session (`SEC-065`, `macie2:GetMacieSession`; `ENABLED` is on, `PAUSED` or "Macie is not enabled" is off), an enabled S3 Storage Lens dashboard (`COST-018`, the default account dashboard counts), and, behind the org gate of `REPO-069` (`rules.org`, or `rules.include` naming `ACCT-004` or `REPO-069`), a Cost and Usage Report or Data Exports export (`ACCT-004`, COST03-BP01; either one is on, and it also clears `REPO-069`; when `REPO-069` already fired, no second finding is added). With the gate closed the export is not read and COST03-BP01 reads "off unless rules.org is on". The ACCT-* ids run only when the read answered them. A rule whose service was read runs even without `rules.org`; if the service is on, its finding is dropped and the practice reads as met. A service that is off still reports. Without credentials or a permission, that service gets a report warning and its rule stays as `rules.org` decides. Needs `pip install 'aws-arch-agent[aws]'` (boto3), the standard AWS credential chain, and `--region` or `AWS_REGION` for the Region to read. Without the flag a scan makes no AWS call. Listed under `context.notes.live_account` |
+| `--live-account` | off | Read the AWS account with read-only describe and list calls, for the org-gated controls an app repo cannot show: Security Hub and its standards (`SEC-026`, `REPO-136`, `REPO-162`), GuardDuty (`SEC-027`), CloudTrail (`OPS-001`), AWS Config (`OPS-014`), AWS Budgets (`COST-014`), IAM Access Analyzer (`REPO-141`), Inspector (`REPO-145`), and GuardDuty or Security Hub (`REPO-163`). Purchases a template never holds are read only when the scan has the compute they cover: active RDS Reserved Instances (`COST-005`, for an RDS instance or cluster), active ElastiCache reserved nodes (`COST-009`, for an ElastiCache cluster or replication group), and an active Savings Plan (`COST-016`, for an EC2 instance, Auto Scaling group, Lambda function or ECS service). An active purchase drops the finding; none adds the finding under the rule id; a purchase that could not be read (no billing permission) is a report warning, not a finding. With no matching compute the purchase API is not called. Account-level FSBP controls are read on every scan, each off control a finding: account S3 Block Public Access with all four settings on (`ACCT-001`, FSBP S3.1), EBS encryption by default in the Region (`ACCT-002`, EC2.7), and an IAM password policy that requires upper and lower case, numbers and symbols, at least 14 characters, 24 remembered passwords and expiry within 90 days (`ACCT-003`, IAM.7 with the CIS IAM.15 and IAM.16 minimums). Also read on every scan: a Macie session (`SEC-065`, `macie2:GetMacieSession`; `ENABLED` is on, `PAUSED` or "Macie is not enabled" is off), an enabled S3 Storage Lens dashboard (`COST-018`, the default account dashboard counts), and, behind the org gate of `REPO-069` (`rules.org`, or `rules.include` naming `ACCT-004` or `REPO-069`), a Cost and Usage Report or Data Exports export (`ACCT-004`, COST03-BP01; either one is on, and then a `REPO-069` finding is kept as drift; when `REPO-069` already fired, no second finding is added). With the gate closed the export is not read and COST03-BP01 reads "off unless rules.org is on". The ACCT-* ids run only when the read answered them. A rule whose service was read runs even without `rules.org`. If the service is on and the live read alone turned the rule on, its finding is dropped and the practice reads as met. If you asked for the rule (`rules.org`, `rules.include`, or a rule that is not org-gated such as `SEC-065` and `COST-018`), the IaC finding is kept and its recommendation starts "Live account: this control is on...": the account has the control and the repo does not define it, so it can drift. The finding's id, file and evidence do not change, so a baseline still matches it. A service that is off still reports. Without credentials or a permission, that service gets a report warning and its rule stays as `rules.org` decides. Needs `pip install 'aws-arch-agent[aws]'` (boto3), the standard AWS credential chain, and `--region` or `AWS_REGION` for the Region to read. Without the flag a scan makes no AWS call. Listed under `context.notes.live_account` |
 | `--no-llm` | `false` | Make no LLM calls: no verdicts, no hypotheses. See [LLM review](#llm-review) |
 | `--llm-mode` | `full` | V2 only: `full` (one verdict call per pillar with findings) or `compact` (one verdict call). Either way, plus one hypothesis call |
 | `--templates` | — | Path to CloudFormation templates (dir or file); V2 only, skips cdk synth |
@@ -49,7 +54,9 @@ A scan prints a line when its step changes: detecting the source, reading files,
 | `terraform` | Root-module `*.tf` / `*.tf.json` with the `CF-*` checks. Findings point at the HCL file and line (approximate for `*.tf.json`). |
 | `auto` | CDK when its markers exist; otherwise CloudFormation, Terraform, or both (`mixed`). A repo with none of these falls back to `cdk`. |
 
-**Terraform** is read without `terraform init`. Local child modules (`source = "./..."`), at any depth, are scanned as modules of their own, and listed under `terraform_child_modules` in the JSON report's `context.notes`. Findings point at the module file and line. Variable checks apply to root modules only. `--tf-plan` values reach the root module and every local child module call. Without a plan, a module call with `count` or `for_each` is scanned once and gets a report warning. Remote modules are not fetched, and are listed under `terraform_remote_modules_skipped`. An argument set from `var.*` or `local.*` is unresolved, so no check reports on it. To resolve those values, pass a plan with `--tf-plan`:
+**AWS SAM** apps are scanned as CloudFormation. A template whose `Transform` is `AWS::Serverless-2016-10-31` (usually `template.yaml`) is a SAM template: its paths are listed under `sam_templates` in the JSON report's `context.notes`, and the console and reports print a note. The SAM transform is not run, so `AWS::Serverless::*` resources are not expanded; the `CF-*` checks read the template's plain `AWS::` resources. The SAM CLI is not needed. To check the expanded resources, save a deployed stack's processed template (`aws cloudformation get-template --template-stage Processed`) and pass it with `--templates` in V2.
+
+**Terraform** is read without `terraform init`. Local child modules (`source = "./..."`), at any depth, are scanned as modules of their own, and listed under `terraform_child_modules` in the JSON report's `context.notes`. Findings point at the module file and line. Variable checks apply to root modules only. `--tf-plan` values reach the root module and every local child module call. Without a plan, a module call with `count` or `for_each` is scanned once and gets a report warning. Remote modules are not fetched, and are listed under `terraform_remote_modules_skipped`; the stack-wide checks `CF-ALARM-001`, `CF-ALARM-003`, `CF-CW-003`, `CF-DASH-001`, `CF-OBS-001`, `CF-OBS-002` and `CF-SAGE-011` are not judged on a stack that calls one. An argument set from `var.*` or `local.*` is unresolved, so no check reports on it; `terraform_unresolved` counts those arguments and resources per module. The console, Markdown and HTML report both gaps as notes. Property checks on Terraform are accurate only with a plan, so pass one with `--tf-plan`:
 
 ```bash
 terraform -chdir=infra plan -out=tfplan
@@ -98,7 +105,7 @@ Rules decide the findings. The model adds two things, and neither is a finding:
 
 Neither changes the severity, the findings list, the summary, the exit code, `--fail-on`, the baseline, or SARIF. A finding labelled `likely false positive` still fails the build.
 
-**Verdicts.** In V1 a label appears only when `llm.status` is `ok`. That needs every verdict batch to answer, so a connection failure (`fallback`) or a reply that is not JSON (`invalid`) labels nothing, and the findings match a `--no-llm` run. In V2 each pillar is its own call: when some pillars answer and another fails, the verdicts that parsed are kept, `llm.status` is `partial`, and the console prints `LLM: partial (...)`. The hypothesis call runs only when every pillar answered. Calls to Ollama take turns, one at a time, and are asked for a JSON reply. A verdict for an unknown finding id is dropped. V1 judges at most 100 findings, highest severity first. A verdict prompt holds at most 48,000 characters. When a batch is long, each finding gets less evidence and a narrower source window around its line, down to none.
+**Verdicts.** In V1 a label appears only when `llm.status` is `ok`. That needs every verdict batch to answer, so a connection failure (`fallback`) or a reply that is not JSON (`invalid`) labels nothing, and the findings match a `--no-llm` run. In V2 each pillar is its own call: when some pillars answer and another fails, the verdicts that parsed are kept, `llm.status` is `partial`, and the console prints `LLM: partial (...)`. The hypothesis call runs only when every pillar answered. Calls to Ollama take turns, one at a time, and are asked for a JSON reply. A verdict for an unknown finding id is dropped. Each verdict call site judges at most 100 findings (five batches), highest severity first: V1 once, V2 once per pillar (or once in `--llm-mode compact`). Batching stops at the first batch that does not answer. The console line `Verdicts: X of Y findings judged`, also the second line of the Markdown report, shows how many were left without a label. A verdict prompt holds at most 48,000 characters. When a batch is long, each finding gets less evidence and a narrower source window around its line, down to none.
 
 **Hypotheses.** One call after the rules, when the LLM is on and the verdict calls did not fail. The prompt has the rule catalog (ids and titles), the rule ids already reported, and up to 24,000 characters of IaC files with no finding. V2 adds the synth summary. A hypothesis must give `rule_id`, `file`, `line`, and `why`. It is dropped when the rule id is not in the catalog, the file or line was not in the prompt, or a finding is on that file and line. At most 20 are kept. The catalog leaves out what `rules.include`, `rules.exclude`, and `rules.org` turned off, so a hypothesis cannot name those rules. It is not limited by source, so it can name a rule that this kind of scan does not run: a CDK scan can cite a `CF-*` rule. A hypothesis is also dropped when its rule fired in `cdk.out`, because such a finding cannot be tied to one source file.
 
@@ -147,12 +154,70 @@ Use the composite action, pinned to a release tag (`@main` changes with every me
 | `group-by` | empty | `--group-by` |
 | `config` | empty | `--config` (empty auto-detects the repo's config file) |
 | `templates` | empty | `--templates` |
+| `update-baseline` | `"false"` | `--update-baseline` when `"true"`; set `baseline` too and commit the file yourself |
+| `compare-cost` | empty | `--compare-cost` |
+| `max-monthly-cost` | empty | `--max-monthly-cost` |
+| `max-cost-increase` | empty | `--max-cost-increase` (USD `50` or percent `10%`) |
+| `pricing-source` | empty | `--pricing-source` (`auto`, `api`, `bulk`, or `off`) |
+| `usage-file` | empty | `--usage-file` |
+| `rag` | empty | `--rag` (V2 only) |
+| `suggestions` | empty | `--suggestions` |
+| `changed-since` | empty | `--changed-since` (check out with `fetch-depth: 0`) |
 | `job-summary` | `"false"` | Append the Markdown report to the job summary when `"true"` |
 | `upload-artifact` | `"true"` | Upload `out` as the `aws-arch-agent-report` artifact |
 
 An empty input passes no flag. With `job-summary: "true"` and `format: markdown`, the report file itself goes to `$GITHUB_STEP_SUMMARY`. With another format, the same scan writes the Markdown to a temporary file with `--summary-out`, so the scanner runs once and the summary matches the report. A summary over 1 MB is cut there. The summary is written even when `fail-on` fails the scan, and the step then exits with the scan's exit code.
 
-For SARIF upload to GitHub Code Scanning, set `format: sarif` and use `github/codeql-action/upload-sarif`. The SARIF file sets `tool.driver.version` and `informationUri`, a `helpUri` per rule (the finding's AWS documentation link), and `partialFingerprints` (`awsArchAgent/v1`: rule ID, repo-relative file, and evidence, not the line), so an alert survives a line move. An inline or template `Metadata` suppression is a `suppressions` entry of kind `inSource`; with `--enforce-baseline`, a baseline-accepted finding is kind `external` and keeps `properties.baselined`. CloudFormation results carry the line of the resource's logical ID. Inline suppressions and `rules.exclude_paths` are in [CONFIG.md](CONFIG.md#inline-suppressions).
+For SARIF upload to GitHub Code Scanning, set `format: sarif` and use `github/codeql-action/upload-sarif`. The job needs `security-events: write`:
+
+```yaml
+- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.3.3
+  with:
+    format: sarif
+    out: aws-arch-agent.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: aws-arch-agent.sarif
+```
+
+For a pull request, gate only what the change adds and put it at the top of the job summary. The report opens with a `## New: ...` list of the findings that are new since the baseline and in a changed file:
+
+```yaml
+on: pull_request
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # --changed-since needs the merge base
+      - uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.3.3
+        with:
+          fail-on: medium
+          baseline: .aws-arch-agent-baseline.json
+          enforce-baseline: "true"
+          changed-since: origin/${{ github.base_ref }}
+          job-summary: "true"
+```
+
+A FinOps gate diffs the cost against the committed baseline: `compare-cost: .aws-arch-agent-baseline.json` with `max-cost-increase: "10%"` or `max-monthly-cost: "500"`. Each fails the step with exit code 1 when crossed. The SARIF file sets `tool.driver.version` and `informationUri`, a `helpUri` per rule (the finding's AWS documentation link), and `partialFingerprints` (`awsArchAgent/v1`: rule ID, repo-relative file, and evidence, not the line), so an alert survives a line move. An inline or template `Metadata` suppression is a `suppressions` entry of kind `inSource`; with `--enforce-baseline`, a baseline-accepted finding is kind `external` and keeps `properties.baselined`. CloudFormation results carry the line of the resource's logical ID. Inline suppressions and `rules.exclude_paths` are in [CONFIG.md](CONFIG.md#inline-suppressions).
+
+## pre-commit hook
+
+The repo publishes a [pre-commit](https://pre-commit.com) hook. pre-commit installs `aws-arch-agent` into its own environment, so nothing needs a global install. Pin a release tag:
+
+```yaml
+repos:
+  - repo: https://github.com/gutehall/aws-arch-agent
+    rev: v1.3.3
+    hooks:
+      - id: aws-arch-agent
+        # Optional: accept what the baseline holds, fail only on new findings.
+        # args: [--enforce-baseline]
+```
+
+The hook runs `aws-arch-agent --repo . --no-llm --fail-on high` once per commit (and on push), when a Terraform, CloudFormation, CDK, JSON or YAML file is staged. It makes no LLM call and no AWS call, and it does not synthesise CDK. It fails the commit on a High finding. `args` are added after those flags, and a later flag wins, so `args: [--fail-on, medium]` tightens the gate. ripgrep is used when it is installed; without it the scan uses its built-in search over the same files.
 
 ## Container image
 
@@ -551,7 +616,7 @@ Besides EC2 instances, RDS instances, NAT gateways, EBS gp2/gp3 volumes, public 
 
 Flat AWS list prices, the same in every Region this tool prices: a standard CloudWatch alarm $0.10 a month (high resolution, a period under 60 seconds, $0.30), a CloudWatch dashboard $3 after the three free ones in an account, and a WAFv2 web ACL $5 plus $1 per rule. Requests are not included.
 
-Free, so neither priced nor counted: API Gateway authorizers, gateway responses and stages (a stage with a cache cluster is counted as not priced), CloudFront origin access controls, WAFv2 logging configurations, standard-tier SSM parameters, the first two AWS Budgets, and Cognito app clients. CloudFront traffic, Cognito monthly active users and CloudTrail data events have no cost model yet; the reports say so in one line. Other resources with no price are counted in JSON `not_priced`.
+Free, so neither priced nor counted: API Gateway authorizers, gateway responses and stages (a stage with a cache cluster is counted as not priced), CloudFront origin access controls, WAFv2 logging configurations, standard-tier SSM parameters, the first two AWS Budgets, and Cognito app clients. CloudFront traffic, Cognito monthly active users and CloudTrail data events are priced only from a usage file (see the table below); without one they are not priced. Fargate Spot, Auto Scaling mixed instances policies and Aurora storage have no cost model yet; the reports say so in one line. Other resources with no price are counted in JSON `not_priced`.
 
 When no AWS price could be used and a resource needed one (`--pricing-source off`, or the price list unreachable with no cache), the reports say so instead of showing $0. JSON has the reason as `prices_unavailable`.
 
@@ -591,6 +656,9 @@ resources:                      # one resource, by CloudFormation logical ID or 
 | `vpc_endpoint` | `monthly_data_processed_gb`. Interface endpoints |
 | `sqs_queue` | `monthly_requests`. A FIFO queue is priced as FIFO |
 | `sns_topic` | `monthly_requests` |
+| `cloudfront_distribution` | `monthly_data_transfer_gb` (data out to the internet), `monthly_requests` (HTTPS). United States edge rates, first tier; other price classes cost more per GB. The CloudFront free tier is not deducted |
+| `cognito_user_pool` | `monthly_active_users`. Priced at the pool's `UserPoolTier` (`LITE`, `ESSENTIALS`, `PLUS`; unset is `ESSENTIALS`), first paid tier, with the 10,000 free MAU not deducted. A tier set from a parameter or variable is not priced |
+| `cloudtrail` | `monthly_data_events` (data events recorded). The first copy of management events is free |
 
 A resource's own entry wins over the type default, key by key. An unknown key, an unknown type or a negative value is a config error.
 
@@ -658,6 +726,8 @@ Reports open with a **Summary** built from the findings alone, so it is the same
 - **By pillar**: one line per finding category with its count by severity and possible savings, for example "Cost Optimization: 7 findings (7 Low), about $120.00/month possible savings (estimate)". The lines add up to the findings below, counts and savings alike. CDK source cost rules use the category `Cost`; template checks use `Cost Optimization`.
 - **By theme**: one line per theme that has findings. A finding in two themes is counted in both, so these lines do not add up to the total.
 - **Quick wins**: fixes with suggested code and low effort.
+
+Suggested code is written for the file a finding points at. A raw CloudFormation template gets a CloudFormation snippet, and a Terraform module gets HCL. A finding on V2 `cdk synth` output (or `--templates` under `cdk.out`) gets a CDK snippet in the app's language (TypeScript or Python) for a first set of rules, each a single L2 construct prop: `CF-S3-001`, `CF-S3-002`, `CF-S3-003`, `CF-S3-005`, `CF-RDS-001`, `CF-RDS-004` (instances only), `CF-RDS-005`, `CF-DDB-001`, `CF-SQS-001` and `CF-EBS-001`. Other synth findings keep the `In CDK:` hint in their recommendation and have no snippet.
 
 ### Terminal summary
 

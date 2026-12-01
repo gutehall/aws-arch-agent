@@ -228,6 +228,29 @@ def parse_reply(text: str, allowed_ids: set[str]) -> dict[str, Verdict] | None:
     return verdicts
 
 
+def judge_batches(
+    llm: LLMClient,
+    findings: List[Finding],
+    repo_path: Path,
+    reference: str = "",
+    cache: VerdictCache | None = None,
+) -> tuple[dict[str, Verdict], list[LLMResult]]:
+    """Ask about findings batch by batch, highest severity first, up to MAX_VERDICT_BATCHES.
+
+    Stops at the first batch that does not answer, since a model that failed once gets no
+    second wait. What is left unjudged shows as findings with no verdict.
+    """
+    verdicts: dict[str, Verdict] = {}
+    results: list[LLMResult] = []
+    for batch in make_batches(findings, batch_size(llm))[:MAX_VERDICT_BATCHES]:
+        judged, result = judge_batch(llm, batch, repo_path, reference=reference, cache=cache)
+        verdicts.update(judged)
+        results.append(result)
+        if result.status != "ok":
+            break
+    return verdicts, results
+
+
 def judge_batch(
     llm: LLMClient,
     findings: List[Finding],

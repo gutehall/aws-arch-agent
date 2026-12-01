@@ -9,6 +9,7 @@ from aws_arch_agent.baseline import (
     Fingerprint,
     filter_new_findings,
     finding_fingerprint,
+    is_baselined,
     load_baseline,
     merge_into_baseline,
     save_baseline,
@@ -216,3 +217,105 @@ def test_baseline_without_logical_id_does_not_suppress_every_bucket() -> None:
     baseline = {Fingerprint("CF-S3-001", "cdk.out/stack.template.json", None)}
     assert filter_new_findings([bucket_a, bucket_b], baseline) == [bucket_a, bucket_b]
 
+
+
+def test_legacy_line_only_entry_warns_and_is_rewritten_on_update(tmp_path: Path) -> None:
+    from aws_arch_agent.baseline import legacy_entries, legacy_warning
+
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps({"accepted": [{"id": "SEC-001", "file": "lib/sec.ts", "line": 3}]}), encoding="utf-8")
+    old = Finding(id="SEC-001", title="t", severity="High", recommendation="r", file="lib/sec.ts", line=3, evidence="a")
+    new = Finding(id="SEC-001", title="t", severity="High", recommendation="r", file="lib/sec.ts", line=9, evidence="b")
+    accepted = load_baseline(path)
+    assert legacy_entries(accepted) == 1
+    assert "accepts every finding of its rule in its file" in (legacy_warning(1) or "")
+    assert legacy_warning(0) is None
+    # Before the rewrite the line-only entry hides the new finding too, and the warning says so.
+    assert is_baselined(new, accepted)
+    save_baseline(path, merge_into_baseline(accepted, [old]))
+    rewritten = load_baseline(path)
+    assert legacy_entries(rewritten) == 0
+    assert is_baselined(old, rewritten)
+    assert not is_baselined(new, rewritten)
+
+
+def test_cli_prints_the_legacy_baseline_warning(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from aws_arch_agent.cli import app
+
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "s.ts").write_text("export {};", encoding="utf-8")
+    base = tmp_path / "b.json"
+    base.write_text(json.dumps({"accepted": [["SEC-001", "lib/s.ts", 3]]}), encoding="utf-8")
+    result = CliRunner().invoke(app, ["--repo", str(tmp_path), "--no-llm", "--baseline", str(base),
+                                      "--enforce-baseline", "--out", str(tmp_path / "r.md")])
+    assert result.exit_code == 0, result.output
+    assert "Run --update-baseline" in result.output
+
+
+def _git(repo: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                   env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@example.com", "HOME": str(repo), "PATH": __import__("os").environ["PATH"]})
+
+
+_TEMPLATE = '{"Resources": {"%s": {"Type": "AWS::S3::Bucket", "Properties": {}}}}'
+
+
+def test_delta_lists_only_the_finding_new_since_the_baseline(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from aws_arch_agent.cli import app
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.json").write_text(_TEMPLATE % "Old", encoding="utf-8")
+    base = tmp_path / "b.json"
+    common = ["--repo", str(repo), "--no-llm", "--iac", "cloudformation", "--baseline", str(base)]
+    assert CliRunner().invoke(app, [*common, "--update-baseline", "--out", str(tmp_path / "x.md")]).exit_code == 0
+    (repo / "b.json").write_text(_TEMPLATE % "New", encoding="utf-8")
+    out = tmp_path / "r.json"
+    result = CliRunner().invoke(app, [*common, "--enforce-baseline", "--format", "json", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    delta = json.loads(out.read_text(encoding="utf-8"))["delta"]
+    assert delta["scope"] == "since the baseline"
+    files = {f["file"] for f in delta["findings"]}
+    # The new bucket's findings; repo-wide ones whose evidence counts the buckets are new too.
+    assert "b.json" in files and "a.json" not in files
+    md = tmp_path / "r.md"
+    CliRunner().invoke(app, [*common, "--enforce-baseline", "--out", str(md)])
+    head = md.read_text(encoding="utf-8").split("\n# ", 1)[0]
+    assert head.startswith("## New: since the baseline") and "b.json" in head and "a.json" not in head
+
+
+def test_changed_since_gates_only_changed_files(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from aws_arch_agent.cli import app
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.json").write_text(_TEMPLATE % "Old", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    args = ["--repo", str(repo), "--no-llm", "--iac", "cloudformation", "--fail-on", "low",
+            "--changed-since", "main", "--format", "json", "--out", str(tmp_path / "r.json")]
+    clean = CliRunner().invoke(app, args)
+    assert clean.exit_code == 0, clean.output  # a.json findings are not in a changed file
+    (repo / "b.json").write_text(_TEMPLATE % "New", encoding="utf-8")
+    dirty = CliRunner().invoke(app, args)
+    assert dirty.exit_code == 1, dirty.output
+    delta = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["delta"]
+    assert {f["file"] for f in delta["findings"]} == {"b.json"}
+    (repo / "é.json").write_text(_TEMPLATE % "Accent", encoding="utf-8")
+    CliRunner().invoke(app, args)
+    delta = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["delta"]
+    assert "é.json" in {f["file"] for f in delta["findings"]}
+    dash = CliRunner().invoke(app, [*args[:-4], "--changed-since", "--output=x"])
+    assert dash.exit_code == 1 and "not a git ref" in dash.output
+    bad = CliRunner().invoke(app, [*args[:-4], "--changed-since", "no-such-ref"])
+    assert bad.exit_code == 1 and "--changed-since no-such-ref" in bad.output

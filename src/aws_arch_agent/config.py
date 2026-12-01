@@ -368,6 +368,7 @@ def load_config(
     usage_file: str | None = None,
     max_monthly_cost: float | None = None,
     max_cost_increase: str | None = None,
+    synth_apps: list[str] | None = None,
 ) -> "RunConfig":
     """Load config from file and override with CLI flags that were passed.
 
@@ -441,6 +442,13 @@ def load_config(
         ) if named_out else "html"
     resolved_out = named_out or f"report.{_FORMAT_SUFFIXES[resolved_format]}"
 
+    file_synth = file_cfg.get("synth") or {}
+    if not isinstance(file_synth, dict):
+        raise ConfigError(f"synth must be a mapping, got {file_synth!r}")
+    resolved_apps = synth_apps if synth_apps else (
+        _as_string_list(file_synth["apps"], "synth.apps") if "apps" in file_synth else None
+    )
+    resolved_stacks = _as_string_list(file_synth["stacks"], "synth.stacks") if "stacks" in file_synth else None
     file_pricing = pricing_from(file_cfg.get("pricing"))
     file_budget = budget_from(file_cfg.get("budget"))
     increase = cost_increase(max_cost_increase) if max_cost_increase is not None else (None, None)
@@ -502,6 +510,8 @@ def load_config(
         budget_max_increase_percent=(
             increase[1] if max_cost_increase is not None else file_budget.get("max_increase_percent")
         ),
+        synth_apps=resolved_apps or None,
+        synth_stacks=resolved_stacks or None,
     )
 
 
@@ -539,6 +549,8 @@ class RunConfig:
         "budget_max_monthly_usd",
         "budget_max_increase_usd",
         "budget_max_increase_percent",
+        "synth_apps",
+        "synth_stacks",
     )
 
     def __init__(
@@ -574,6 +586,8 @@ class RunConfig:
         budget_max_monthly_usd: float | None = None,
         budget_max_increase_usd: float | None = None,
         budget_max_increase_percent: float | None = None,
+        synth_apps: list[str] | None = None,
+        synth_stacks: list[str] | None = None,
     ):
         self.format = format
         self.fail_on = fail_on
@@ -605,3 +619,5 @@ class RunConfig:
         self.budget_max_monthly_usd = budget_max_monthly_usd  # config budget.max_monthly_usd / --max-monthly-cost
         self.budget_max_increase_usd = budget_max_increase_usd  # budget.max_monthly_increase_usd
         self.budget_max_increase_percent = budget_max_increase_percent  # budget.max_increase_percent
+        self.synth_apps = synth_apps  # config synth.apps / --synth-app: CDK app dirs; None: the repo root
+        self.synth_stacks = synth_stacks  # config synth.stacks: stack ids passed to cdk synth

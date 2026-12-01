@@ -60,6 +60,9 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "vpc_endpoint": ("monthly_data_processed_gb",),
     "sqs_queue": ("monthly_requests",),
     "sns_topic": ("monthly_requests",),
+    "cloudfront_distribution": ("monthly_data_transfer_gb", "monthly_requests"),
+    "cognito_user_pool": ("monthly_active_users",),
+    "cloudtrail": ("monthly_data_events",),
 }
 # Resource type -> the usage signals it carries. Rules read them; nothing is priced from them.
 SIGNAL_FIELDS: dict[str, tuple[str, ...]] = {
