@@ -204,17 +204,20 @@ _LANGUAGE_FIXTURES = {"java": "mvn", "go": "go", "csharp": "dotnet"}
 
 @pytest.mark.parametrize("language", sorted(_LANGUAGE_FIXTURES))
 def test_v2_synthesises_a_cdk_app_in_each_language(language: str) -> None:
+    import importlib.util
     import os
-
-    from aws_arch_agent.agent.v1 import detect_language, detect_source
-    from aws_arch_agent.agent.v2_graph import analyze_v2
 
     fixture = Path(__file__).parent / "fixtures" / f"cdk-{language}"
     missing = [tool for tool in (_LANGUAGE_FIXTURES[language], "cdk") if shutil.which(tool) is None]
+    if importlib.util.find_spec("langgraph") is None:
+        missing.append("the v2 extra (langgraph)")
     if missing:
         if os.environ.get("REQUIRE_CDK_LANGUAGES") == "1":
-            pytest.fail(f"missing on PATH: {', '.join(missing)}")
-        pytest.skip(f"missing on PATH: {', '.join(missing)}")
+            pytest.fail(f"missing: {', '.join(missing)}")
+        pytest.skip(f"missing: {', '.join(missing)}")
+
+    from aws_arch_agent.agent.v1 import detect_language, detect_source
+    from aws_arch_agent.agent.v2_graph import analyze_v2
     assert detect_source(fixture) == "cdk"
     assert detect_language(fixture) == "unknown"  # the V1 source rules read TS and Python only
     _report, ctx, findings, warnings = analyze_v2(fixture, use_llm=False)
