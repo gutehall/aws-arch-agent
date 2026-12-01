@@ -2,7 +2,9 @@
 
 New releases go at the top. See [CONTRIBUTING.md](CONTRIBUTING.md#releases) for when to cut one and how the version is bumped.
 
-## Unreleased
+## v1.4.0 - 2026-12-01
+
+Scans now report findings they missed before (REL-019, Java, Go and C# CDK source, Terraform coverage notes), so pin before upgrading. The report schema only gained fields (`delta`, the `java`, `go` and `csharp` languages).
 
 ### Pipelines
 
@@ -10,13 +12,27 @@ New releases go at the top. See [CONTRIBUTING.md](CONTRIBUTING.md#releases) for 
 - `--format codequality` writes a GitLab Code Quality report for the merge request widget. The fingerprint is the SARIF one, severity maps High to major, Medium to minor and Low to info, and suppressed or baseline-accepted findings are left out
 - `--summary-out PATH` writes the Markdown report from the same scan beside the main format, with the scan's exit code. The GitHub Action's job summary now uses it, so the action runs the scanner once instead of twice
 - `docs/REFERENCE.md` has jobs to paste for GitLab CI, Jenkins, AWS CodeBuild and Azure Pipelines
+- GitHub Action inputs for `update-baseline`, `compare-cost`, `max-monthly-cost`, `max-cost-increase`, `pricing-source`, `usage-file`, `rag`, `suggestions` and `changed-since`, a SARIF upload recipe, and a published pre-commit hook (`.pre-commit-hooks.yaml`, `--no-llm --fail-on high`)
+- `--changed-since REF` counts only findings in files changed since the merge base for `--fail-on`; with it or `--enforce-baseline`, the Markdown report opens with a `## New: ...` list and the JSON report gets a `delta` object
+- `--format asff` writes AWS Security Hub findings (stable ids, severity mapped, Well-Architected and FSBP requirements, secrets masked in evidence), and `--securityhub-import` with `--live-account` imports them and archives this repo's findings that are gone
 
 ### Fixes
 
+- `--mode v2 --iac auto` no longer runs the CDK path on a Terraform or CloudFormation repo it cannot read: Terraform takes the V2 Terraform path, CloudFormation or mixed falls back to V1
+- V2 judges every verdict batch (up to 100 findings per pillar or compact pass), not only the first
+- REL-019 counted any two-digit number in the source as a Kinesis retention period, so it almost never fired; it now reads only a retention of 7 days (168 hours) or more on the stream, in every CDK language
+- CF-GLUE-003 no longer hides OPS-019 for a Glue job whose bookmark option is unset
+- In Java, C# and Go CDK apps, a construct with its control set (`Encrypted = true`, `Encrypted: jsii.Bool(true)`) is no longer reported
 - V2 keeps a CDK finding when the template check that covers it answers a different Well-Architected question, so that question shows its finding: SEC-007 (CF-KMS-001), SEC-025 (CF-EC-002), SEC-039 (CF-OS-002), SEC-044 (CF-MSK-001), COST-007 (CF-S3-007), and BP-001 when CF-TAG-001 reports
 
 ### Changes
 
+- Scan trust: the file walk keeps infrastructure code first over `--max-files` (`--fail-on-truncation` gates on it); Terraform reports arguments left unresolved without `--tf-plan` and the checks remote modules skip; V2 warns when a run is static only; `--strict-rules` exits 1 when a rule crashed; legacy line-only baseline entries warn and are rewritten by `--update-baseline`
+- `--fail-on-verdict any|unsure|confirm` lets LLM verdicts gate `--fail-on` (opt in; a finding with no verdict always counts)
+- `--live-account` keeps an IaC finding you asked for when the account already has the control, marked as drift, instead of dropping it
+- CDK apps in Java, Go and C# go through V2 synth (tested in CI); synth uses the CDK CLI on PATH for them, and `synth.apps` / `--synth-app` synthesise several apps of a monorepo in one scan
+- AWS SAM templates are detected and noted; CDK fix snippets in TypeScript and Python for a first set of synth findings
+- CloudFront traffic, Cognito MAU and CloudTrail data events are priced from the usage file
 - CDK source rules read Java, Go and C#. A CDK app is detected as `java`, `go` or `csharp` from its `cdk.json` app command and build manifest (`pom.xml` or `build.gradle`, `go.mod`, `*.csproj`); each rule matches that language's construct call, property and enum form, only in files that import the CDK. The repo rules and the AI-lens gate read `.java`, `.go` and `.cs`, and synth falls back to Maven, Gradle, `go run .` or `dotnet run` when `cdk.json` names no app
 - New retention checks for data that is kept forever: a log group a service creates at deploy time with no retention (CF-CW-003: Lambda, the awslogs driver, VPC flow logs, RDS log exports, EKS control-plane logs, CodeBuild), a backup plan rule that never deletes recovery points (CF-BAK-006), a MemoryDB cluster with no automatic snapshots (CF-MDB-001), and an EventBridge archive with no retention (CF-EB-003). They run on CloudFormation, Terraform and synthesised CDK; MemoryDB clusters and EventBridge archives are now in the resource model
 - New Agentic AI lens checks for AGENTSEC 9, security testing of an agent: an AI red-team or vulnerability scan in the pipeline (REPO-205), a note on the scoped environment the security tests run in (REPO-206), and runtime threat detection with automated response (REPO-207). They run only when the scan sees a Bedrock agent or AgentCore runtime

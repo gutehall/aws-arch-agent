@@ -139,7 +139,7 @@ See [CONFIG.md](CONFIG.md) and [example-config.json](example-config.json). That 
 Use the composite action, pinned to a release tag (`@main` changes with every merged check; see the README's CI section). It runs on Linux, macOS, and Windows runners and installs ripgrep if the runner lacks it:
 
 ```yaml
-- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.3.3
+- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.4.0
   with:
     repo: .
     fail-on: high
@@ -186,7 +186,7 @@ An empty input passes no flag. With `job-summary: "true"` and `format: markdown`
 For SARIF upload to GitHub Code Scanning, set `format: sarif` and use `github/codeql-action/upload-sarif`. The job needs `security-events: write`:
 
 ```yaml
-- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.3.3
+- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.4.0
   with:
     format: sarif
     out: aws-arch-agent.sarif
@@ -207,7 +207,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # --changed-since needs the merge base
-      - uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.3.3
+      - uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.4.0
         with:
           fail-on: medium
           baseline: .aws-arch-agent-baseline.json
@@ -233,7 +233,7 @@ The repo publishes a [pre-commit](https://pre-commit.com) hook. pre-commit insta
 ```yaml
 repos:
   - repo: https://github.com/gutehall/aws-arch-agent
-    rev: v1.3.3
+    rev: v1.4.0
     hooks:
       - id: aws-arch-agent
         # Optional: accept what the baseline holds, fail only on new findings.
@@ -247,7 +247,7 @@ The hook runs `aws-arch-agent --repo . --no-llm --fail-on high` once per commit 
 Each release tag also publishes two images to GitHub Container Registry, for CI systems other than GitHub Actions. Both hold Python 3.11, ripgrep, git, and `aws-arch-agent` at that version. The entrypoint is `aws-arch-agent`, so the arguments are the CLI's and the container exits with the scan's exit code:
 
 ```bash
-docker run --rm -v "$PWD":/repo ghcr.io/gutehall/aws-arch-agent:v1.3.3 --repo /repo --no-llm --no-synth
+docker run --rm -v "$PWD":/repo ghcr.io/gutehall/aws-arch-agent:v1.4.0 --repo /repo --no-llm --no-synth
 ```
 
 | Image | Holds |
@@ -270,7 +270,7 @@ The Code Quality report shows findings in the merge request widget. GitLab runs 
 ```yaml
 aws-arch-agent:
   image:
-    name: ghcr.io/gutehall/aws-arch-agent:v1.3.3
+    name: ghcr.io/gutehall/aws-arch-agent:v1.4.0
     entrypoint: [""]
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -287,7 +287,7 @@ aws-arch-agent:
 # Trusted code only: the default branch, with Node for cdk synth.
 aws-arch-agent-synth:
   image:
-    name: ghcr.io/gutehall/aws-arch-agent:v1.3.3-v2
+    name: ghcr.io/gutehall/aws-arch-agent:v1.4.0-v2
     entrypoint: [""]
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -310,9 +310,9 @@ pipeline {
     stage('AWS Arch Agent') {
       steps {
         sh '''
-          docker run --rm -v "$WORKSPACE":/repo ghcr.io/gutehall/aws-arch-agent:v1.3.3 \
+          docker run --rm -v "$WORKSPACE":/repo ghcr.io/gutehall/aws-arch-agent:v1.4.0 \
             --repo /repo --no-llm --no-synth --format html --out /repo/report.html --fail-on none || [ $? -eq 2 ]
-          docker run --rm -v "$WORKSPACE":/repo ghcr.io/gutehall/aws-arch-agent:v1.3.3 \
+          docker run --rm -v "$WORKSPACE":/repo ghcr.io/gutehall/aws-arch-agent:v1.4.0 \
             --repo /repo --no-llm --no-synth --format sarif --out /repo/report.sarif
         '''
       }
@@ -328,7 +328,7 @@ pipeline {
 
 ### AWS CodeBuild
 
-Set the project's environment image to `ghcr.io/gutehall/aws-arch-agent:v1.3.3`. It is a public image, so no registry credential is needed. CodeBuild runs the buildspec commands in a shell, not through the entrypoint. The artifacts go to the project's artifact location.
+Set the project's environment image to `ghcr.io/gutehall/aws-arch-agent:v1.4.0`. It is a public image, so no registry credential is needed. CodeBuild runs the buildspec commands in a shell, not through the entrypoint. The artifacts go to the project's artifact location.
 
 ```yaml
 version: 0.2
@@ -352,9 +352,9 @@ pool:
   vmImage: ubuntu-latest
 steps:
   - script: |
-      docker run --rm -v "$(Build.SourcesDirectory)":/repo ghcr.io/gutehall/aws-arch-agent:v1.3.3 \
+      docker run --rm -v "$(Build.SourcesDirectory)":/repo ghcr.io/gutehall/aws-arch-agent:v1.4.0 \
         --repo /repo --no-llm --no-synth --format html --out /repo/report.html --fail-on none || [ $? -eq 2 ]
-      docker run --rm -v "$(Build.SourcesDirectory)":/repo ghcr.io/gutehall/aws-arch-agent:v1.3.3 \
+      docker run --rm -v "$(Build.SourcesDirectory)":/repo ghcr.io/gutehall/aws-arch-agent:v1.4.0 \
         --repo /repo --no-llm --no-synth --format sarif --out /repo/report.sarif
     displayName: AWS Arch Agent
   - task: PublishBuildArtifacts@1
