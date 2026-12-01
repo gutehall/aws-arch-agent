@@ -42,9 +42,14 @@ def run_cdk_synth(
     and the reason in stderr. Callers must not treat those cases as an exception.
     """
     env = os.environ.copy()
-    # On Windows npx is npx.cmd, which subprocess does not find by bare name.
-    npx = shutil.which("npx") or "npx"
-    cmd: List[str] = [npx, "cdk", "synth", "--quiet"]
+    # A Java, Go or C# app has no package.json, so npx would fetch a package: use the CDK
+    # CLI on PATH (npm install -g aws-cdk). A JS app keeps npx and its own aws-cdk version.
+    cdk = shutil.which("cdk") if not (repo_path / "package.json").is_file() else None
+    if cdk:
+        cmd: List[str] = [cdk, "synth", "--quiet"]
+    else:
+        # On Windows npx is npx.cmd, which subprocess does not find by bare name.
+        cmd = [shutil.which("npx") or "npx", "cdk", "synth", "--quiet"]
     if app:
         cmd += ["--app", app]
     elif language == "python":
