@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
-from aws_arch_agent.rules.cdk_patterns import construct, enum_ref, pick
+from aws_arch_agent.rules.cdk_patterns import construct, enum_ref, pick, prop
 from aws_arch_agent.tools.rg import rg
 
 
@@ -298,7 +298,7 @@ class CloudFrontPriceClass(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
-        price_class = rg(repo_path, r'priceClass.*PRICE_CLASS_(100|200)', glob=code_glob(language))
+        price_class = rg(repo_path, pick(language, r'priceClass.*PRICE_CLASS_(100|200)', r'priceClass.*PRICE_CLASS_(100|200)', lambda lang: prop(lang, "priceClass") + ".*PRICE_CLASS_(100|200)"), glob=code_glob(language))
         out: List[Finding] = []
         if distros and not price_class:
             f, ln, txt = distros[0]
@@ -357,7 +357,7 @@ class S3LifecycleMissing(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         s3_pat = pick(language, r'new\s+s3\.(Bucket|CfnBucket)\(', r's3\.(Bucket|CfnBucket)\(', lambda lang: construct(lang, "Bucket", "CfnBucket"))
         buckets = rg(repo_path, s3_pat, glob=code_glob(language))
-        lifecycle = rg(repo_path, r'addLifecycleRule|lifecycleRules', glob=code_glob(language))
+        lifecycle = rg(repo_path, pick(language, r'addLifecycleRule|lifecycleRules', r'addLifecycleRule|lifecycleRules', lambda lang: r"\.[aA]ddLifecycleRule\s*\(|" + prop(lang, "lifecycleRules")), glob=code_glob(language))
         out: List[Finding] = []
         if buckets and not lifecycle:
             return [Finding(

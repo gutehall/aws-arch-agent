@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
-from aws_arch_agent.rules.cdk_patterns import construct, pick
+from aws_arch_agent.rules.cdk_patterns import construct, enum_ref, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
 
@@ -39,7 +39,7 @@ class GravitonNotUsed(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         # Lambda: ARCH_ARM64; EC2/ECS: arm64, graviton
-        graviton = rg(repo_path, r"ARM64|arm64|architecture.*arm|Graviton|graviton|Architecture\.ARM_64", glob=code_glob(language))
+        graviton = rg(repo_path, pick(language, r"ARM64|arm64|architecture.*arm|Graviton|graviton|Architecture\.ARM_64", r"ARM64|arm64|architecture.*arm|Graviton|graviton|Architecture\.ARM_64", lambda lang: r"ARM64|arm64|architecture.*arm|Graviton|graviton|Architecture\.ARM_64|" + enum_ref(lang, "Architecture", "ARM_64")), glob=code_glob(language))
         # Updated to include NodejsFunction, PythonFunction, etc.
         compute = rg(repo_path, r"(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction|ec2\.Instance|FargateService|Ec2Service)", glob=code_glob(language))
         if compute and not graviton:
@@ -91,7 +91,7 @@ class ApiGatewayCaching(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         api_pat = pick(language, r'new\s+(apigateway\.(RestApi|Stage)|RestApi)\(', r'(apigateway\.(RestApi|Stage)|RestApi)\(', lambda lang: construct(lang, "RestApi", "Stage"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
-        caching = rg(repo_path, r'cachingEnabled|cacheClusterEnabled', glob=code_glob(language))
+        caching = rg(repo_path, pick(language, r'cachingEnabled|cacheClusterEnabled', r'cachingEnabled|cacheClusterEnabled', lambda lang: "|".join(prop(lang, p) for p in ("cachingEnabled", "cacheClusterEnabled"))), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not caching:
             f, ln, txt = apis[0]
@@ -122,7 +122,7 @@ class CloudFrontCaching(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
-        caching = rg(repo_path, r'cachePolicyId|CachePolicy|defaultTtl|maxTtl', glob=code_glob(language))
+        caching = rg(repo_path, pick(language, r'cachePolicyId|CachePolicy|defaultTtl|maxTtl', r'cachePolicyId|CachePolicy|defaultTtl|maxTtl', lambda lang: "CachePolicy|" + "|".join(prop(lang, p) for p in ("cachePolicyId", "defaultTtl", "maxTtl"))), glob=code_glob(language))
         out: List[Finding] = []
         if distros and not caching:
             f, ln, txt = distros[0]
@@ -153,7 +153,11 @@ class EcsTaskSizing(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         task_pat = pick(language, r'new\s+ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\(', r'ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\(', lambda lang: construct(lang, "FargateTaskDefinition", "Ec2TaskDefinition"))
         tasks = rg(repo_path, task_pat, glob=code_glob(language))
-        sizing = rg(repo_path, r'cpu\s*:\s*\d+|memory\s*:\s*["\']?\d+', glob=code_glob(language))
+        sizing = rg(repo_path, pick(language, r'cpu\s*:\s*\d+|memory\s*:\s*["\']?\d+', r'cpu\s*:\s*\d+|memory\s*:\s*["\']?\d+', {
+            "java": r'\.(?:cpu|memoryLimitMiB)\s*\(\s*\d+',
+            "csharp": r'\b(?:Cpu|MemoryLimitMiB)\s*=\s*\d+',
+            "go": r'\b(?:Cpu|MemoryLimitMiB)\s*:\s*jsii\.Number\(\s*\d+',
+        }), glob=code_glob(language))
         out: List[Finding] = []
         if tasks and not sizing:
             f, ln, txt = tasks[0]
@@ -238,7 +242,7 @@ class AppSyncCaching(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         appsync_pat = pick(language, r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(', r'appsync\.(GraphqlApi|CfnGraphQLApi)\(', lambda lang: construct(lang, "GraphqlApi", "CfnGraphQLApi"))
         apis = rg(repo_path, appsync_pat, glob=code_glob(language))
-        caching = rg(repo_path, r'cachingConfig|apiCachingBehavior', glob=code_glob(language))
+        caching = rg(repo_path, pick(language, r'cachingConfig|apiCachingBehavior', r'cachingConfig|apiCachingBehavior', lambda lang: "|".join(prop(lang, p) for p in ("cachingConfig", "apiCachingBehavior"))), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not caching:
             f, ln, txt = apis[0]
@@ -285,7 +289,7 @@ class LambdaSnapStart(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         java_lambda = rg(repo_path, r'Runtime\.JAVA|runtime.*java|JAVA_\d+', glob=code_glob(language))
-        snapstart = rg(repo_path, r'snapStart|snap_start', glob=code_glob(language))
+        snapstart = rg(repo_path, pick(language, r'snapStart|snap_start', r'snapStart|snap_start', lambda lang: prop(lang, "snapStart")), glob=code_glob(language))
         out: List[Finding] = []
         if java_lambda and not snapstart:
             return [Finding(

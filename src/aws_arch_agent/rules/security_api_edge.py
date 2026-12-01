@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
-from aws_arch_agent.rules.cdk_patterns import construct, pick
+from aws_arch_agent.rules.cdk_patterns import construct, enum_ref, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
 
@@ -31,7 +31,7 @@ class ApiGatewayAuthMissing(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', r'(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', lambda lang: construct(lang, "RestApi", "HttpApi"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
-        auth = rg(repo_path, r'authorizer|authorizationType|ApiKeyRequired|CognitoUserPoolsAuthorizer|LambdaAuthorizer', glob=code_glob(language))
+        auth = rg(repo_path, pick(language, r'authorizer|authorizationType|ApiKeyRequired|CognitoUserPoolsAuthorizer|LambdaAuthorizer', r'authorizer|authorizationType|ApiKeyRequired|CognitoUserPoolsAuthorizer|LambdaAuthorizer', lambda lang: "|".join(prop(lang, p) for p in ("authorizer", "defaultAuthorizer", "authorizationType", "apiKeyRequired")) + "|CognitoUserPoolsAuthorizer|LambdaAuthorizer"), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not auth:
             f, ln, txt = apis[0]
@@ -63,7 +63,7 @@ class ApiGatewayTlsVersion(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\(', r'(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\(', lambda lang: construct(lang, "RestApi", "HttpApi", "DomainName"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
-        tls = rg(repo_path, r'securityPolicy.*TLS_1_2|minimumTlsVersion', glob=code_glob(language))
+        tls = rg(repo_path, pick(language, r'securityPolicy.*TLS_1_2|minimumTlsVersion', r'securityPolicy.*TLS_1_2|minimumTlsVersion', lambda lang: prop(lang, "securityPolicy") + ".*TLS_1_2|" + prop(lang, "minimumTlsVersion")), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not tls:
             f, ln, txt = apis[0]
@@ -97,7 +97,7 @@ class AlbHttpsRedirect(Rule):
         albs = rg(repo_path, alb_pat, glob=code_glob(language))
         redirect = rg(
             repo_path,
-            r"addRedirect|add_redirect|HttpsRedirect|ListenerAction\.redirect",
+            pick(language, r"addRedirect|add_redirect|HttpsRedirect|ListenerAction\.redirect", r"addRedirect|add_redirect|HttpsRedirect|ListenerAction\.redirect", r"\.[aA]ddRedirect\s*\(|HttpsRedirect|ListenerAction[._][rR]edirect"),
             glob=code_glob(language),
         )
         return findings_for_unmatched(
@@ -148,7 +148,7 @@ class CloudFrontHttpsOnly(Rule):
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
         https = rg(
             repo_path,
-            r"ViewerProtocolPolicy\.(?:REDIRECT_TO_HTTPS|HTTPS_ONLY)|https-only|https_only",
+            pick(language, r"ViewerProtocolPolicy\.(?:REDIRECT_TO_HTTPS|HTTPS_ONLY)|https-only|https_only", r"ViewerProtocolPolicy\.(?:REDIRECT_TO_HTTPS|HTTPS_ONLY)|https-only|https_only", lambda lang: "|".join((enum_ref(lang, "ViewerProtocolPolicy", "REDIRECT_TO_HTTPS"), enum_ref(lang, "ViewerProtocolPolicy", "HTTPS_ONLY"), "https-only"))),
             glob=code_glob(language),
         )
         return findings_for_unmatched(
@@ -174,7 +174,7 @@ class CloudFrontLegacyTls(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
-        tls = rg(repo_path, r'minimumProtocolVersion.*TLSv1\.2|SecurityPolicyProtocol\.TLS_V1_2', glob=code_glob(language))
+        tls = rg(repo_path, pick(language, r'minimumProtocolVersion.*TLSv1\.2|SecurityPolicyProtocol\.TLS_V1_2', r'minimumProtocolVersion.*TLSv1\.2|SecurityPolicyProtocol\.TLS_V1_2', lambda lang: prop(lang, "minimumProtocolVersion") + r".*TLSv1\.2|SecurityPolicyProtocol[._]TLS_V1_2"), glob=code_glob(language))
         out: List[Finding] = []
         if distros and not tls:
             f, ln, txt = distros[0]
@@ -206,7 +206,7 @@ class AppSyncLogging(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         appsync_pat = pick(language, r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(', r'appsync\.(GraphqlApi|CfnGraphQLApi)\(', lambda lang: construct(lang, "GraphqlApi", "CfnGraphQLApi"))
         apis = rg(repo_path, appsync_pat, glob=code_glob(language))
-        logging = rg(repo_path, r'logConfig|fieldLogLevel', glob=code_glob(language))
+        logging = rg(repo_path, pick(language, r'logConfig|fieldLogLevel', r'logConfig|fieldLogLevel', lambda lang: "|".join(prop(lang, p) for p in ("logConfig", "fieldLogLevel"))), glob=code_glob(language))
         out: List[Finding] = []
         if apis and not logging:
             f, ln, txt = apis[0]

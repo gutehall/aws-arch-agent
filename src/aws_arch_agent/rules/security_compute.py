@@ -5,7 +5,7 @@ from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules import lambda_runtimes
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
-from aws_arch_agent.rules.cdk_patterns import construct, pick
+from aws_arch_agent.rules.cdk_patterns import bool_prop, construct, enum_ref, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
 
@@ -97,7 +97,7 @@ class ElastiCacheEncryption(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         cache_pat = pick(language, r'new\s+elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', r'elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', lambda lang: construct(lang, "CfnCacheCluster", "CfnReplicationGroup"))
         caches = rg(repo_path, cache_pat, glob=code_glob(language))
-        enc = rg(repo_path, r'atRestEncryptionEnabled|transitEncryptionEnabled', glob=code_glob(language))
+        enc = rg(repo_path, pick(language, r'atRestEncryptionEnabled|transitEncryptionEnabled', r'atRestEncryptionEnabled|transitEncryptionEnabled', lambda lang: "|".join(prop(lang, p) for p in ("atRestEncryptionEnabled", "transitEncryptionEnabled"))), glob=code_glob(language))
         out: List[Finding] = []
         if caches and not enc:
             f, ln, txt = caches[0]
@@ -161,7 +161,7 @@ class EcrImageImmutability(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         ecr_pat = pick(language, r'new\s+ecr\.Repository\(', r'ecr\.Repository\(', lambda lang: construct(lang, "Repository"))
         repos = rg(repo_path, ecr_pat, glob=code_glob(language))
-        immutable = rg(repo_path, r'imageTagMutability.*IMMUTABLE', glob=code_glob(language))
+        immutable = rg(repo_path, pick(language, r'imageTagMutability.*IMMUTABLE', r'imageTagMutability.*IMMUTABLE', lambda lang: prop(lang, "imageTagMutability") + ".*IMMUTABLE"), glob=code_glob(language))
         out: List[Finding] = []
         if repos and not immutable:
             f, ln, txt = repos[0]
@@ -193,7 +193,7 @@ class EcrLifecyclePolicy(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         ecr_pat = pick(language, r'new\s+ecr\.Repository\(', r'ecr\.Repository\(', lambda lang: construct(lang, "Repository"))
         repos = rg(repo_path, ecr_pat, glob=code_glob(language))
-        lifecycle = rg(repo_path, r'addLifecycleRule|lifecyclePolicy', glob=code_glob(language))
+        lifecycle = rg(repo_path, pick(language, r'addLifecycleRule|lifecyclePolicy', r'addLifecycleRule|lifecyclePolicy', lambda lang: r"\.[aA]ddLifecycleRule\s*\(|" + prop(lang, "lifecyclePolicy")), glob=code_glob(language))
         out: List[Finding] = []
         if repos and not lifecycle:
             f, ln, txt = repos[0]
@@ -225,7 +225,7 @@ class SagemakerNotebookVpc(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         sm_pat = pick(language, r'new\s+sagemaker\.(CfnNotebookInstance|NotebookInstance)\(', r'sagemaker\.(CfnNotebookInstance|NotebookInstance)\(', lambda lang: construct(lang, "CfnNotebookInstance", "NotebookInstance"))
         notebooks = rg(repo_path, sm_pat, glob=code_glob(language))
-        vpc = rg(repo_path, r'subnetId|securityGroupIds', glob=code_glob(language))
+        vpc = rg(repo_path, pick(language, r'subnetId|securityGroupIds', r'subnetId|securityGroupIds', lambda lang: "|".join(prop(lang, p) for p in ("subnetId", "securityGroupIds"))), glob=code_glob(language))
         out: List[Finding] = []
         if notebooks and not vpc:
             f, ln, txt = notebooks[0]
@@ -257,7 +257,7 @@ class SagemakerEncryption(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         sm_pat = pick(language, r'new\s+sagemaker\.', r'sagemaker\.', _sagemaker)
         resources = rg(repo_path, sm_pat, glob=code_glob(language))
-        encryption = rg(repo_path, r'kmsKeyId|volumeKmsKeyId', glob=code_glob(language))
+        encryption = rg(repo_path, pick(language, r'kmsKeyId|volumeKmsKeyId', r'kmsKeyId|volumeKmsKeyId', lambda lang: "|".join(prop(lang, p) for p in ("kmsKeyId", "volumeKmsKeyId"))), glob=code_glob(language))
         out: List[Finding] = []
         if resources and not encryption:
             f, ln, txt = resources[0]
@@ -286,7 +286,7 @@ class FsxEncryption(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         fsx_pat = pick(language, r'new\s+fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\(', r'fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\(', lambda lang: construct(lang, "LustreFileSystem", "WindowsFileSystem", "OntapFileSystem"))
         filesystems = rg(repo_path, fsx_pat, glob=code_glob(language))
-        encryption = rg(repo_path, r'kmsKey|kmsKeyId', glob=code_glob(language))
+        encryption = rg(repo_path, pick(language, r'kmsKey|kmsKeyId', r'kmsKey|kmsKeyId', lambda lang: "|".join(prop(lang, p) for p in ("kmsKey", "kmsKeyId"))), glob=code_glob(language))
         out: List[Finding] = []
         if filesystems and not encryption:
             f, ln, txt = filesystems[0]
@@ -349,7 +349,7 @@ class CodePipelineEncryption(Rule):
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         pipeline_pat = pick(language, r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(', r'codepipeline\.(Pipeline|CfnPipeline)\(', lambda lang: construct(lang, "Pipeline", "CfnPipeline"))
         pipelines = rg(repo_path, pipeline_pat, glob=code_glob(language))
-        encryption = rg(repo_path, r'encryptionKey|artifactBucket.*encryption', glob=code_glob(language))
+        encryption = rg(repo_path, pick(language, r'encryptionKey|artifactBucket.*encryption', r'encryptionKey|artifactBucket.*encryption', lambda lang: prop(lang, "encryptionKey") + "|" + prop(lang, "artifactBucket") + ".*[eE]ncryption"), glob=code_glob(language))
         out: List[Finding] = []
         if pipelines and not encryption:
             f, ln, txt = pipelines[0]
@@ -494,10 +494,19 @@ class Ec2Imdsv2NotRequired(Rule):
             lambda lang: construct(lang, "Instance", "Instance_", "LaunchTemplate"),
         )
         resources = rg(repo_path, ec2_pat, glob=glob)
+        imds_required = (
+            cdk_bool_prop("requireImdsv2")
+            + r"|(?:httpTokens|http_tokens)\s*[:=]\s*ec2\.LaunchTemplateHttpTokens\.REQUIRED"
+        )
         required = rg(
             repo_path,
-            cdk_bool_prop("requireImdsv2")
-            + r"|(?:httpTokens|http_tokens)\s*[:=]\s*ec2\.LaunchTemplateHttpTokens\.REQUIRED",
+            pick(
+                language,
+                imds_required,
+                imds_required,
+                lambda lang: bool_prop(lang, "requireImdsv2") + "|" + prop(lang, "httpTokens")
+                + ".*" + enum_ref(lang, "LaunchTemplateHttpTokens", "REQUIRED"),
+            ),
             glob=glob,
         )
         suggested = pick(
