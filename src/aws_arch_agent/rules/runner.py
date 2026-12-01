@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aws_arch_agent.models import Finding
 from aws_arch_agent.progress import report
+from aws_arch_agent.tools.files import read_text_safe
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,33 @@ def failed_rule_ids(warnings: list[str]) -> list[str]:
     return sorted({m.group(1) for w in warnings if (m := _FAILED_RULE.match(w))})
 
 
+# For Java, Go and C# a construct name like `Bucket` is common outside CDK code, so a hit in a
+# file of that language counts only when the file imports the CDK. TypeScript and Python keep
+# today's matching.
+_CDK_IMPORT_BY_LANGUAGE = {
+    "java": (".java", re.compile(r"software\.amazon\.awscdk")),
+    "go": (".go", re.compile(r"github\.com/aws/aws-cdk-go")),
+    "csharp": (".cs", re.compile(r"\busing\s+Amazon\.CDK\b")),
+}
+
+
+# Java, Go and C# unit tests by name (FooTest.java, FooTests.cs, foo_test.go).
+_JSII_TEST_NAME = re.compile(r"(?:Tests?\.(?:java|cs)|_test\.go)$")
+
+
+def _outside_cdk(finding: Finding, lang: str, repo_path: Path, cache: dict[str, bool]) -> bool:
+    """True when a Java, Go or C# finding points at a unit test, or at a file of that language
+    with no CDK import."""
+    rule = _CDK_IMPORT_BY_LANGUAGE.get(lang)
+    if rule is None or not finding.file or not finding.file.lower().endswith(rule[0]):
+        return False
+    if _JSII_TEST_NAME.search(finding.file):
+        return True  # a unit test, not the app
+    if finding.file not in cache:
+        cache[finding.file] = not rule[1].search(read_text_safe(repo_path / finding.file))
+    return cache[finding.file]
+
+
 def _finding_key(finding: Finding) -> tuple[str, str | None, int | None, str | None]:
     return (finding.id, finding.file, finding.line, finding.evidence)
 
@@ -55,6 +83,7 @@ def run_all_rules(
     findings: list[Finding] = []
     warnings: list[str] = []
     seen: set[tuple[str, str | None, int | None, str | None]] = set()
+    no_cdk: dict[str, bool] = {}
     total = len(rules) * len(languages)
     done = 0
     for lang in languages:
@@ -69,6 +98,8 @@ def run_all_rules(
                 logger.warning(msg)
                 continue
             for finding in produced:
+                if _outside_cdk(finding, lang, repo_path, no_cdk):
+                    continue
                 key = _finding_key(finding)
                 if key in seen:
                     continue

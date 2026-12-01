@@ -3,7 +3,16 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, enum_ref, pick
 from aws_arch_agent.tools.rg import rg
+
+
+# Java builder, C# initializer and Go struct forms of "natGateways: N" or NatProvider.gateway().
+_NAT_GATEWAYS = {
+    "java": r"\.natGateways\s*\(\s*[1-9]|NatProvider\.gateway\s*\(",
+    "csharp": r"\bNatGateways\s*=\s*[1-9]|NatProvider\.Gateway\s*\(",
+    "go": r"\bNatGateways\s*:\s*jsii\.Number\(\s*[1-9]|NatProvider_Gateway\s*\(",
+}
 
 
 class LogRetentionNeverExpire(Rule):
@@ -17,7 +26,7 @@ class LogRetentionNeverExpire(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        pattern = r'RetentionDays\.INFINITE|retention\s*:\s*logs\.RetentionDays\.INFINITE' if language == "typescript" else r'INFINITE|retention.*infinite'
+        pattern = pick(language, r'RetentionDays\.INFINITE|retention\s*:\s*logs\.RetentionDays\.INFINITE', r'INFINITE|retention.*infinite', lambda lang: enum_ref(lang, "RetentionDays", "INFINITE"))
         logs = rg(repo_path, pattern, glob=code_glob(language))
         out: List[Finding] = []
         for f, ln, txt in logs:
@@ -47,7 +56,7 @@ class MissingAutoscalingHint(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         asg = rg(repo_path, r'AutoScalingGroup|add_auto_scaling|addAutoScaling', glob=code_glob(language))
-        ecs_pat = r'new\s+ecs\.(FargateService|Ec2Service)\(' if language == "typescript" else r'ecs\.(FargateService|Ec2Service)\('
+        ecs_pat = pick(language, r'new\s+ecs\.(FargateService|Ec2Service)\(', r'ecs\.(FargateService|Ec2Service)\(', lambda lang: construct(lang, "FargateService", "Ec2Service"))
         ecs = rg(repo_path, ecs_pat, glob=code_glob(language))
         out: List[Finding] = []
         if ecs and not asg:
@@ -110,7 +119,7 @@ class RdsReservedInstances(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         dbs = rg(repo_path, rds_pat, glob=code_glob(language))
         out: List[Finding] = []
         if dbs:
@@ -139,7 +148,7 @@ class NatGatewayCosts(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        nat_pat = r'natGateways\s*:\s*[1-9]|NatProvider\.gateway' if language == "typescript" else r'nat_gateways\s*=\s*[1-9]'
+        nat_pat = pick(language, r'natGateways\s*:\s*[1-9]|NatProvider\.gateway', r'nat_gateways\s*=\s*[1-9]', _NAT_GATEWAYS)
         nats = rg(repo_path, nat_pat, glob=code_glob(language))
         endpoints = rg(repo_path, r'InterfaceVpcEndpoint|GatewayVpcEndpoint', glob=code_glob(language))
         out: List[Finding] = []
@@ -170,7 +179,7 @@ class S3IntelligentTiering(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        s3_pat = r'new\s+s3\.(Bucket|CfnBucket)\(' if language == "typescript" else r's3\.(Bucket|CfnBucket)\('
+        s3_pat = pick(language, r'new\s+s3\.(Bucket|CfnBucket)\(', r's3\.(Bucket|CfnBucket)\(', lambda lang: construct(lang, "Bucket", "CfnBucket"))
         buckets = rg(repo_path, s3_pat, glob=code_glob(language))
         intelligent = rg(repo_path, r'INTELLIGENT_TIERING|IntelligentTiering', glob=code_glob(language))
         out: List[Finding] = []
@@ -256,7 +265,7 @@ class RdsGraviton(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         rdss = rg(repo_path, rds_pat, glob=code_glob(language))
         graviton = rg(repo_path, r'\.r7g\.|\.m7g\.|\.t4g\.', glob=code_glob(language))
         out: List[Finding] = []
@@ -287,7 +296,7 @@ class CloudFrontPriceClass(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cf_pat = r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(' if language == "typescript" else r'cloudfront\.(Distribution|CloudFrontWebDistribution)\('
+        cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
         price_class = rg(repo_path, r'priceClass.*PRICE_CLASS_(100|200)', glob=code_glob(language))
         out: List[Finding] = []
@@ -346,7 +355,7 @@ class S3LifecycleMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        s3_pat = r'new\s+s3\.(Bucket|CfnBucket)\(' if language == "typescript" else r's3\.(Bucket|CfnBucket)\('
+        s3_pat = pick(language, r'new\s+s3\.(Bucket|CfnBucket)\(', r's3\.(Bucket|CfnBucket)\(', lambda lang: construct(lang, "Bucket", "CfnBucket"))
         buckets = rg(repo_path, s3_pat, glob=code_glob(language))
         lifecycle = rg(repo_path, r'addLifecycleRule|lifecycleRules', glob=code_glob(language))
         out: List[Finding] = []
@@ -456,7 +465,7 @@ class S3StorageLens(Rule):
     recommendation = "Enable S3 Storage Lens for storage optimization insights and cost analysis."
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        buckets = rg(repo_path, r'new\s+s3\.Bucket\(' if language == "typescript" else r's3\.Bucket\(', glob=code_glob(language))
+        buckets = rg(repo_path, pick(language, r'new\s+s3\.Bucket\(', r's3\.Bucket\(', lambda lang: construct(lang, "Bucket")), glob=code_glob(language))
         storage_lens = rg(repo_path, r'StorageLens|CfnStorageLens', glob=code_glob(language))
         out: List[Finding] = []
         if buckets and not storage_lens:

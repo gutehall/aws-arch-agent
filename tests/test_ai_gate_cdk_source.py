@@ -86,3 +86,20 @@ def test_repo_checked_out_under_a_tests_dir_still_counts(tmp_path: Path) -> None
     repo = _repo(tmp_path / "tests" / "checkout", {"lib/stack.ts": TS_BEDROCK})
     ctx, answers = _v1(repo)
     assert ctx.ai_lenses is True and answers
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("Stack.java", "import software.amazon.awscdk.services.bedrock.CfnAgent;"),
+    ("stack.go", '"github.com/aws/aws-cdk-go/awscdk/v2/awsbedrock"'),
+    ("Stack.cs", "using Amazon.CDK.AWS.Bedrock;"),
+])
+def test_a_bedrock_import_in_java_go_or_csharp_turns_the_gate_on(tmp_path: Path, name: str, text: str) -> None:
+    from aws_arch_agent.rules.ai_gate import cdk_source_is_ai
+
+    path = tmp_path / name
+    path.write_text(text + "\n", encoding="utf-8")
+    assert cdk_source_is_ai([path], tmp_path)
+    test = tmp_path / name.replace(".", "Test.", 1)
+    test.write_text(text + "\n", encoding="utf-8")
+    if not name.endswith(".go"):
+        assert not cdk_source_is_ai([test], tmp_path)  # StackTest.java / StackTest.cs are tests

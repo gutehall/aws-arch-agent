@@ -15,7 +15,7 @@ def test_v2_returns_report_and_findings(tmp_path: Path) -> None:
     report, ctx, findings, warnings = analyze_v2(tmp_path, use_llm=False)
     assert "AWS Architecture Review Report" in report or "Architecture Review" in report
     assert ctx.repo_path == str(tmp_path)
-    assert ctx.language in ("typescript", "python", "unknown")
+    assert ctx.language in ("typescript", "python", "java", "go", "csharp", "unknown")
     # May have SEC-005 or other findings
     assert isinstance(findings, list)
     assert all(hasattr(f, "id") and hasattr(f, "severity") for f in findings)
@@ -231,3 +231,15 @@ def test_a_failed_app_is_a_warning_and_the_other_app_is_still_checked(tmp_path: 
     assert any("../outside" in w and "not a directory under the repo" in w for w in warnings)
     assert ctx.notes["templates_scanned"] == 1
     assert any(f.file == "ok/cdk.out/ok.template.json" for f in findings)
+
+
+def test_the_ai_rule_rerun_uses_the_repo_languages(tmp_path: Path, monkeypatch) -> None:
+    from aws_arch_agent.agent import v2_graph
+    from aws_arch_agent.models import RepoContext
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(v2_graph.ai_gate, "active", lambda: True)
+    monkeypatch.setattr(v2_graph, "run_all_rules", lambda _p, _r, langs: (seen.append(langs) or ([], [])))
+    ctx = RepoContext(repo_path=str(tmp_path), language="java")
+    v2_graph._with_ai_repo_findings([], {"repo_path": str(tmp_path)}, ctx)  # type: ignore[typeddict-item]
+    assert seen == [["java"]]

@@ -1,6 +1,6 @@
 # AWS Arch Agent
 
-Local-first AWS architecture review for **CDK** (TypeScript and Python), **CloudFormation**, and **Terraform**. It reports security, reliability, operational excellence, performance, cost, and sustainability issues mapped to the AWS Well-Architected Framework. A workload that uses Bedrock, SageMaker, or AgentCore also gets the four AI lenses.
+Local-first AWS architecture review for **CDK** (TypeScript, Python, Java, Go and C#), **CloudFormation**, and **Terraform**. It reports security, reliability, operational excellence, performance, cost, and sustainability issues mapped to the AWS Well-Architected Framework. A workload that uses Bedrock, SageMaker, or AgentCore also gets the four AI lenses.
 
 A scan needs no AWS credentials. Price lookups are the only network calls, unless you pass `--live-account` or point the optional LLM at a server you run. `--pricing-source off` skips prices. `--no-llm` skips the model. If the model does not answer, the findings stay as the rules wrote them.
 
@@ -47,7 +47,7 @@ pip install "git+https://github.com/gutehall/aws-arch-agent@v1.3.3"
 | `v2` | LangGraph mode and `cdk synth` |
 | `rag` | embedding search over `--rag` |
 
-`pip install "aws-arch-agent[v2]==1.3.3"`. V2 synth also needs Node.js (`npx`). To work on the scanner, see [CONTRIBUTING.md](CONTRIBUTING.md).
+`pip install "aws-arch-agent[v2]==1.3.3"`. V2 synth also needs Node.js (`npx`). A Java, Go or C# CDK app needs its toolchain (a JDK with Maven or Gradle, Go, or the .NET SDK) and the CDK CLI on `PATH` (`npm install -g aws-cdk`); the static rules read its source without them. [CDK languages](docs/REFERENCE.md#iac-sources) has the details. To work on the scanner, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Usage
 
@@ -117,7 +117,7 @@ To accept one finding in source, put `# aws-arch-agent: ignore <RULE_ID> reason=
 
 Pin a release tag. A minor release can add checks, so new findings may appear. A major release can change CLI flags or the report schema. [GitHub Action](docs/REFERENCE.md#github-action), [releases](https://github.com/gutehall/aws-arch-agent/releases), [CHANGELOG.md](CHANGELOG.md).
 
-Other CI systems run the release image, `ghcr.io/gutehall/aws-arch-agent:v1.3.3` (`-v2` adds Node for `cdk synth`). `--format codequality` writes a GitLab Code Quality report, and `--summary-out` writes a Markdown summary from the same scan. Jobs to paste for GitLab CI, Jenkins, AWS CodeBuild and Azure Pipelines are in [Other CI systems](docs/REFERENCE.md#other-ci-systems).
+Other CI systems run the release image, `ghcr.io/gutehall/aws-arch-agent:v1.3.3` (`-v2` adds Node for `cdk synth`). `--format codequality` writes a GitLab Code Quality report, `--format asff` writes AWS Security Hub findings (`--securityhub-import` imports them; see [AWS Security Hub](docs/REFERENCE.md#aws-security-hub)), and `--summary-out` writes a Markdown summary from the same scan. Jobs to paste for GitLab CI, Jenkins, AWS CodeBuild and Azure Pipelines are in [Other CI systems](docs/REFERENCE.md#other-ci-systems).
 
 ## Modes
 

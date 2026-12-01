@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.paths import normalize_rel_path
 from aws_arch_agent.tools.rg import rg
@@ -123,7 +124,7 @@ class CdkAspectsMissing(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         aspects = rg(repo_path, r'Aspects\.of|aspects\.', glob=code_glob(language))
-        stacks = rg(repo_path, r'extends\s+Stack|Stack\(' if language == "typescript" else r'Stack\(', glob=code_glob(language))
+        stacks = rg(repo_path, pick(language, r'extends\s+Stack|Stack\(', r'Stack\(', STACK_CLASS), glob=code_glob(language))
         out: List[Finding] = []
         if stacks and not aspects:
             return [Finding(
@@ -151,7 +152,7 @@ class CdkContextMissing(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         context = rg(repo_path, r'node\.tryGetContext|try_get_context', glob=code_glob(language))
-        stacks = rg(repo_path, r'extends\s+Stack|Stack\(' if language == "typescript" else r'Stack\(', glob=code_glob(language))
+        stacks = rg(repo_path, pick(language, r'extends\s+Stack|Stack\(', r'Stack\(', STACK_CLASS), glob=code_glob(language))
         out: List[Finding] = []
         if stacks and not context:
             return [Finding(

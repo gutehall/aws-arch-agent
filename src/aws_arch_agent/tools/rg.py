@@ -75,6 +75,10 @@ def limit_to_files(repo_path: Path, files: list[Path]) -> Iterator[None]:
         _scan_files.reset(token)
 
 
+# code_glob() values the fallback filters by their own suffix (TypeScript also takes .tsx).
+_SUFFIX_GLOBS = {"**/*.py": ".py", "**/*.java": ".java", "**/*.go": ".go", "**/*.cs": ".cs"}
+
+
 def _fallback_search(
     repo_path: Path,
     pattern: str,
@@ -104,8 +108,8 @@ def _fallback_search(
     # Filter by extension based on glob
     if glob == "**/*.ts":
         files = [f for f in all_files if f.suffix in {".ts", ".tsx"}]
-    elif glob == "**/*.py":
-        files = [f for f in all_files if f.suffix == ".py"]
+    elif glob in _SUFFIX_GLOBS:
+        files = [f for f in all_files if f.suffix == _SUFFIX_GLOBS[glob]]
     else:
         files = [f for f in all_files if f.suffix in {".ts", ".tsx", ".py"}]
     

@@ -5,8 +5,18 @@ from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules import lambda_runtimes
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
+
+# Any SageMaker L1 construct in Java, C# or Go. A bare "sagemaker." would also hit imports.
+def _sagemaker(language: str) -> str:
+    if language == "go":
+        return r"\bawssagemaker\.New\w+\s*\("
+    return construct(
+        language, "CfnNotebookInstance", "CfnEndpoint", "CfnEndpointConfig", "CfnModel", "CfnDomain"
+    )
+
 
 class EcsReadonlyRootFs(Rule):
     id = "SEC-020"
@@ -20,10 +30,11 @@ class EcsReadonlyRootFs(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        task_pat = (
-            r"new\s+ecs\.(?:FargateTaskDefinition|TaskDefinition)\("
-            if language == "typescript"
-            else r"ecs\.(?:FargateTaskDefinition|TaskDefinition)\("
+        task_pat = pick(
+            language,
+            r"new\s+ecs\.(?:FargateTaskDefinition|TaskDefinition)\(",
+            r"ecs\.(?:FargateTaskDefinition|TaskDefinition)\(",
+            lambda lang: construct(lang, "FargateTaskDefinition", "TaskDefinition"),
         )
         tasks = rg(repo_path, task_pat, glob=code_glob(language))
         readonly = rg(
@@ -52,7 +63,7 @@ class RdsSslConnection(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         dbs = rg(repo_path, rds_pat, glob=code_glob(language))
         ssl = rg(repo_path, r'require_ssl|rds\.force_ssl|parameterGroup.*require_ssl', glob=code_glob(language))
         out: List[Finding] = []
@@ -84,7 +95,7 @@ class ElastiCacheEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cache_pat = r'new\s+elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(' if language == "typescript" else r'elasticache\.(CfnCacheCluster|CfnReplicationGroup)\('
+        cache_pat = pick(language, r'new\s+elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', r'elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', lambda lang: construct(lang, "CfnCacheCluster", "CfnReplicationGroup"))
         caches = rg(repo_path, cache_pat, glob=code_glob(language))
         enc = rg(repo_path, r'atRestEncryptionEnabled|transitEncryptionEnabled', glob=code_glob(language))
         out: List[Finding] = []
@@ -116,7 +127,7 @@ class EcrImageScanning(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ecr_pat = r'new\s+ecr\.Repository\(' if language == "typescript" else r'ecr\.Repository\('
+        ecr_pat = pick(language, r'new\s+ecr\.Repository\(', r'ecr\.Repository\(', lambda lang: construct(lang, "Repository"))
         repos = rg(repo_path, ecr_pat, glob=code_glob(language))
         scanning = rg(repo_path, cdk_bool_prop("imageScanOnPush"), glob=code_glob(language))
         out: List[Finding] = []
@@ -148,7 +159,7 @@ class EcrImageImmutability(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ecr_pat = r'new\s+ecr\.Repository\(' if language == "typescript" else r'ecr\.Repository\('
+        ecr_pat = pick(language, r'new\s+ecr\.Repository\(', r'ecr\.Repository\(', lambda lang: construct(lang, "Repository"))
         repos = rg(repo_path, ecr_pat, glob=code_glob(language))
         immutable = rg(repo_path, r'imageTagMutability.*IMMUTABLE', glob=code_glob(language))
         out: List[Finding] = []
@@ -180,7 +191,7 @@ class EcrLifecyclePolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ecr_pat = r'new\s+ecr\.Repository\(' if language == "typescript" else r'ecr\.Repository\('
+        ecr_pat = pick(language, r'new\s+ecr\.Repository\(', r'ecr\.Repository\(', lambda lang: construct(lang, "Repository"))
         repos = rg(repo_path, ecr_pat, glob=code_glob(language))
         lifecycle = rg(repo_path, r'addLifecycleRule|lifecyclePolicy', glob=code_glob(language))
         out: List[Finding] = []
@@ -212,7 +223,7 @@ class SagemakerNotebookVpc(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sm_pat = r'new\s+sagemaker\.(CfnNotebookInstance|NotebookInstance)\(' if language == "typescript" else r'sagemaker\.(CfnNotebookInstance|NotebookInstance)\('
+        sm_pat = pick(language, r'new\s+sagemaker\.(CfnNotebookInstance|NotebookInstance)\(', r'sagemaker\.(CfnNotebookInstance|NotebookInstance)\(', lambda lang: construct(lang, "CfnNotebookInstance", "NotebookInstance"))
         notebooks = rg(repo_path, sm_pat, glob=code_glob(language))
         vpc = rg(repo_path, r'subnetId|securityGroupIds', glob=code_glob(language))
         out: List[Finding] = []
@@ -244,7 +255,7 @@ class SagemakerEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sm_pat = r'new\s+sagemaker\.' if language == "typescript" else r'sagemaker\.'
+        sm_pat = pick(language, r'new\s+sagemaker\.', r'sagemaker\.', _sagemaker)
         resources = rg(repo_path, sm_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'kmsKeyId|volumeKmsKeyId', glob=code_glob(language))
         out: List[Finding] = []
@@ -273,7 +284,7 @@ class FsxEncryption(Rule):
     recommendation = "Enable encryption for FSx file systems with KMS. In CDK: kmsKey property"
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        fsx_pat = r'new\s+fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\(' if language == "typescript" else r'fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\('
+        fsx_pat = pick(language, r'new\s+fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\(', r'fsx\.(LustreFileSystem|WindowsFileSystem|OntapFileSystem)\(', lambda lang: construct(lang, "LustreFileSystem", "WindowsFileSystem", "OntapFileSystem"))
         filesystems = rg(repo_path, fsx_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'kmsKey|kmsKeyId', glob=code_glob(language))
         out: List[Finding] = []
@@ -304,7 +315,7 @@ class TransferFamilyLogging(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        transfer_pat = r'new\s+transfer\.(CfnServer|Server)\(' if language == "typescript" else r'transfer\.(CfnServer|Server)\('
+        transfer_pat = pick(language, r'new\s+transfer\.(CfnServer|Server)\(', r'transfer\.(CfnServer|Server)\(', lambda lang: construct(lang, "CfnServer", "Server"))
         servers = rg(repo_path, transfer_pat, glob=code_glob(language))
         logging = rg(repo_path, r'loggingRole|LoggingRole', glob=code_glob(language))
         out: List[Finding] = []
@@ -336,7 +347,7 @@ class CodePipelineEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        pipeline_pat = r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(' if language == "typescript" else r'codepipeline\.(Pipeline|CfnPipeline)\('
+        pipeline_pat = pick(language, r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(', r'codepipeline\.(Pipeline|CfnPipeline)\(', lambda lang: construct(lang, "Pipeline", "CfnPipeline"))
         pipelines = rg(repo_path, pipeline_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encryptionKey|artifactBucket.*encryption', glob=code_glob(language))
         out: List[Finding] = []
@@ -397,7 +408,7 @@ class EcsTaskRunAsRoot(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        task_pat = r'new\s+ecs\.(TaskDefinition|FargateTaskDefinition|Ec2TaskDefinition)\(' if language == "typescript" else r'ecs\.(TaskDefinition|FargateTaskDefinition|Ec2TaskDefinition)\('
+        task_pat = pick(language, r'new\s+ecs\.(TaskDefinition|FargateTaskDefinition|Ec2TaskDefinition)\(', r'ecs\.(TaskDefinition|FargateTaskDefinition|Ec2TaskDefinition)\(', lambda lang: construct(lang, "TaskDefinition", "FargateTaskDefinition", "Ec2TaskDefinition"))
         tasks = rg(repo_path, task_pat, glob=code_glob(language))
         run_as_non_root = rg(repo_path, cdk_bool_prop("runAsNonRoot"), glob=code_glob(language))
         out: List[Finding] = []
@@ -476,10 +487,11 @@ class Ec2Imdsv2NotRequired(Rule):
         # An aspect on the app covers every instance and launch template in it.
         if rg(repo_path, r"(?:Instance|LaunchTemplate)RequireImdsv2Aspect", glob=glob):
             return []
-        ec2_pat = (
-            r"new\s+ec2\.(?:Instance|LaunchTemplate)\("
-            if language == "typescript"
-            else r"ec2\.(?:Instance|LaunchTemplate)\("
+        ec2_pat = pick(
+            language,
+            r"new\s+ec2\.(?:Instance|LaunchTemplate)\(",
+            r"ec2\.(?:Instance|LaunchTemplate)\(",
+            lambda lang: construct(lang, "Instance", "Instance_", "LaunchTemplate"),
         )
         resources = rg(repo_path, ec2_pat, glob=glob)
         required = rg(
@@ -488,10 +500,16 @@ class Ec2Imdsv2NotRequired(Rule):
             + r"|(?:httpTokens|http_tokens)\s*[:=]\s*ec2\.LaunchTemplateHttpTokens\.REQUIRED",
             glob=glob,
         )
-        suggested = (
-            'new ec2.Instance(this, "I", { /* ... */ requireImdsv2: true });'
-            if language == "typescript"
-            else 'ec2.Instance(self, "I", require_imdsv2=True)  # plus the other arguments'
+        suggested = pick(
+            language,
+            'new ec2.Instance(this, "I", { /* ... */ requireImdsv2: true });',
+            'ec2.Instance(self, "I", require_imdsv2=True)  # plus the other arguments',
+            {
+                "java": 'Instance.Builder.create(this, "I") /* ... */ .requireImdsv2(true).build();',
+                "csharp": 'new Instance_(this, "I", new InstanceProps { /* ... */ RequireImdsv2 = true });',
+                "go": 'awsec2.NewInstance(stack, jsii.String("I"), &awsec2.InstanceProps{\n'
+                '\t// ...\n\tRequireImdsv2: jsii.Bool(true),\n})',
+            },
         )
         return findings_for_unmatched(
             self,

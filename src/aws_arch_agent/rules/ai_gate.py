@@ -71,12 +71,17 @@ def observe(resources: Iterable) -> None:
 # Cfn* classes. Only code lines count, so a mention in a comment or a README does not.
 _CDK_AI = re.compile(
     r"aws[_-]bedrock(?:agentcore)?\b|\bbedrockagentcore\b|aws[_-]sagemaker\b"
+    # Java, C# and Go CDK modules for Bedrock and SageMaker.
+    r"|software\.amazon\.awscdk\.services\.(?:bedrock|sagemaker)\b"
+    r"|\bAmazon\.CDK\.AWS\.(?:Bedrock|SageMaker)\b|\bawsbedrock(?:agentcore)?\b|\bawssagemaker\b"
     r"|\bCfn(?:Agent|Guardrail|KnowledgeBase|Prompt|Endpoint|NotebookInstance|Domain)\s*\("
 )
 _COMMENT = re.compile(r"^\s*(?:#|//|/?\*)")
-_SOURCE_SUFFIXES = frozenset({".ts", ".py"})
+_SOURCE_SUFFIXES = frozenset({".ts", ".py", ".java", ".go", ".cs"})
 _TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec"})
-_TEST_NAME = re.compile(r"\.(?:test|spec)\.ts$|^test_.*\.py$|_test\.py$|^conftest\.py$")
+_TEST_NAME = re.compile(r"\.(?:test|spec)\.ts$|^test_.*\.py$|_test\.py$|^conftest\.py$|_test\.go$")
+# Case-sensitive on the real file name, so Latest.java is not a test.
+_JVM_NET_TEST_NAME = re.compile(r"Tests?\.(?:java|cs)$")
 # What a CDK source match records: not a canonical type, so no type-gated check runs on it.
 CDK_SOURCE = "cdk_source"
 
@@ -84,6 +89,8 @@ CDK_SOURCE = "cdk_source"
 def _is_source(path: Path, root: Path | None) -> bool:
     name = path.name.lower()
     if path.suffix.lower() not in _SOURCE_SUFFIXES or name.endswith(".d.ts") or _TEST_NAME.search(name):
+        return False
+    if _JVM_NET_TEST_NAME.search(path.name):
         return False
     # Only directories inside the repo count: a checkout under ~/tests is not test code.
     try:
@@ -94,7 +101,7 @@ def _is_source(path: Path, root: Path | None) -> bool:
 
 
 def cdk_source_is_ai(files: Iterable[Path], root: Path | None = None) -> bool:
-    """Whether CDK TypeScript or Python source outside tests imports or creates an AI construct.
+    """Whether CDK source (TypeScript, Python, Java, Go or C#) outside tests imports or creates an AI construct.
     root is the repo the files are under; test directories are judged relative to it."""
     for path in files:
         if not _is_source(path, root):

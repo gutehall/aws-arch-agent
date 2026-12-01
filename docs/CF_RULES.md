@@ -8,7 +8,7 @@ AWS Arch Agent checks **534 static analysis rules** and **344 template checks** 
 
 ## Static Analysis Rules (V1 & V2 Modes)
 
-CDK source rules read TypeScript and Python and run in V1 and V2. Repo-level rules (`REPO-*`) read the repository tree and run for CDK, CloudFormation, and Terraform.
+CDK source rules read TypeScript, Python, Java, Go and C# and run in V1 and V2. Repo-level rules (`REPO-*`) read the repository tree and run for CDK, CloudFormation, and Terraform.
 
 ### Security (146 rules)
 

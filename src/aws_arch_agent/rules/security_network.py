@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick
 from aws_arch_agent.rules.scope import findings_when_same_file
 from aws_arch_agent.tools.rg import rg
 
@@ -64,7 +65,7 @@ class VpcEndpointsMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        vpc_pat = r'new\s+ec2\.Vpc\(' if language == "typescript" else r'ec2\.Vpc\('
+        vpc_pat = pick(language, r'new\s+ec2\.Vpc\(', r'ec2\.Vpc\(', lambda lang: construct(lang, "Vpc"))
         vpcs = rg(repo_path, vpc_pat, glob=code_glob(language))
         endpoints = rg(repo_path, r'InterfaceVpcEndpoint|GatewayVpcEndpoint|addGatewayEndpoint|addInterfaceEndpoint', glob=code_glob(language))
         out: List[Finding] = []
@@ -127,7 +128,7 @@ class Route53HealthChecks(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        route53_pat = r'new\s+route53\.(HostedZone|RecordSet)\(' if language == "typescript" else r'route53\.(HostedZone|RecordSet)\('
+        route53_pat = pick(language, r'new\s+route53\.(HostedZone|RecordSet)\(', r'route53\.(HostedZone|RecordSet)\(', lambda lang: construct(lang, "HostedZone", "RecordSet"))
         zones = rg(repo_path, route53_pat, glob=code_glob(language))
         health = rg(repo_path, r'HealthCheck|healthCheck', glob=code_glob(language))
         out: List[Finding] = []
@@ -159,7 +160,7 @@ class Route53Dnssec(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        route53_pat = r'new\s+route53\.(PublicHostedZone|HostedZone)\(' if language == "typescript" else r'route53\.(PublicHostedZone|HostedZone)\('
+        route53_pat = pick(language, r'new\s+route53\.(PublicHostedZone|HostedZone)\(', r'route53\.(PublicHostedZone|HostedZone)\(', lambda lang: construct(lang, "PublicHostedZone", "HostedZone"))
         zones = rg(repo_path, route53_pat, glob=code_glob(language))
         dnssec = rg(repo_path, r'enableDnssec|dnssec', glob=code_glob(language))
         out: List[Finding] = []
@@ -191,7 +192,7 @@ class SecurityGroupEgressOpen(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sg_pat = r'new\s+ec2\.SecurityGroup\(' if language == "typescript" else r'ec2\.SecurityGroup\('
+        sg_pat = pick(language, r'new\s+ec2\.SecurityGroup\(', r'ec2\.SecurityGroup\(', lambda lang: construct(lang, "SecurityGroup"))
         sgs = rg(repo_path, sg_pat, glob=code_glob(language))
         egress_all = rg(
             repo_path,
@@ -218,7 +219,7 @@ class NaclMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        vpc_pat = r'new\s+ec2\.Vpc\(' if language == "typescript" else r'ec2\.Vpc\('
+        vpc_pat = pick(language, r'new\s+ec2\.Vpc\(', r'ec2\.Vpc\(', lambda lang: construct(lang, "Vpc"))
         vpcs = rg(repo_path, vpc_pat, glob=code_glob(language))
         nacl = rg(repo_path, r'NetworkAcl|subnetConfiguration.*networkAcl', glob=code_glob(language))
         out: List[Finding] = []
@@ -250,9 +251,14 @@ class LambdaFunctionUrlAuth(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        func_url_pat = (
-            r'addFunctionUrl|FunctionUrl\(' if language == "typescript"
-            else r'add_function_url|FunctionUrl\('
+        func_url_pat = pick(
+            language,
+            r'addFunctionUrl|FunctionUrl\(',
+            r'add_function_url|FunctionUrl\(',
+            lambda lang: (
+                (r'\.addFunctionUrl\s*\(' if lang == "java" else r'\.AddFunctionUrl\s*\(')
+                + "|" + construct(lang, "FunctionUrl")
+            ),
         )
         func_urls = rg(repo_path, func_url_pat, glob=code_glob(language))
         auth = rg(repo_path, r'authType.*AWS_IAM|auth_type.*AWS_IAM', glob=code_glob(language))

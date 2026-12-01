@@ -22,6 +22,9 @@
           "enum": [
             "typescript",
             "python",
+            "java",
+            "go",
+            "csharp",
             "unknown"
           ]
         },

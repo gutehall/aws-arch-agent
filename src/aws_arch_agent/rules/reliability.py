@@ -4,9 +4,18 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.files import read_text_safe
 from aws_arch_agent.tools.rg import rg
+
+
+# Java builder, C# initializer and Go struct forms of "natGateways: 1" or "maxAzs: 1".
+_SINGLE_NAT = {
+    "java": r"\.(?:natGateways|maxAzs)\s*\(\s*1\s*\)",
+    "csharp": r"\b(?:NatGateways|MaxAzs)\s*=\s*1\b",
+    "go": r"\b(?:NatGateways|MaxAzs)\s*:\s*jsii\.Number\(\s*1\s*\)",
+}
 
 
 class RdsMultiAzMissing(Rule):
@@ -18,7 +27,7 @@ class RdsMultiAzMissing(Rule):
     recommendation = "Consider Multi-AZ for higher availability (especially in production)."
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         rds = rg(repo_path, rds_pat, glob=code_glob(language))
         maz = rg(repo_path, cdk_bool_prop("multiAz"), glob=code_glob(language))
         return findings_for_unmatched(
@@ -38,7 +47,7 @@ class BackupRetentionMissing(Rule):
     recommendation = "Set backupRetention per RPO/RTO (e.g. 7–35 days)."
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         rds = rg(repo_path, rds_pat, glob=code_glob(language))
         br = rg(repo_path, r'backup_retention|backupRetention\s*:', glob=code_glob(language))
         out: List[Finding] = []
@@ -67,7 +76,7 @@ class LambdaDlqMissing(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         # Updated to catch NodejsFunction, PythonFunction, DockerImageFunction, etc.
-        lambda_pat = r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(' if language == "typescript" else r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\('
+        lambda_pat = pick(language, r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(', r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\(', lambda lang: construct(lang, "Function", "NodejsFunction", "PythonFunction", "DockerImageFunction"))
         lambdas = rg(repo_path, lambda_pat, glob=code_glob(language))
         dlq = rg(repo_path, r'dead_letter_queue|deadLetterQueue|on_failure|onFailure', glob=code_glob(language))
         out: List[Finding] = []
@@ -98,7 +107,7 @@ class DynamoDbPitrMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ddb_pat = r'new\s+(dynamodb\.Table|Table)\(' if language == "typescript" else r'(dynamodb.Table|aws_dynamodb.Table)\('
+        ddb_pat = pick(language, r'new\s+(dynamodb\.Table|Table)\(', r'(dynamodb.Table|aws_dynamodb.Table)\(', lambda lang: construct(lang, "Table"))
         tables = rg(repo_path, ddb_pat, glob=code_glob(language))
         pitr = rg(repo_path, cdk_bool_prop("pointInTimeRecovery"), glob=code_glob(language))
         out: List[Finding] = []
@@ -129,7 +138,7 @@ class DynamoDbBackupMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ddb_pat = r'new\s+(dynamodb\.Table|Table)\(' if language == "typescript" else r'(dynamodb.Table|aws_dynamodb.Table)\('
+        ddb_pat = pick(language, r'new\s+(dynamodb\.Table|Table)\(', r'(dynamodb.Table|aws_dynamodb.Table)\(', lambda lang: construct(lang, "Table"))
         tables = rg(repo_path, ddb_pat, glob=code_glob(language))
         # Check for AWS Backup, backup plans, or point-in-time recovery
         backup = rg(repo_path, r'BackupPlan|backup.*Table|pointInTimeRecovery', glob=code_glob(language))
@@ -161,7 +170,7 @@ class ApiGatewayThrottling(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        api_pat = r'new\s+(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(' if language == "typescript" else r'(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\('
+        api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', r'(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', lambda lang: construct(lang, "RestApi", "HttpApi"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
         throttle = rg(repo_path, r'throttle|rateLimit|burstLimit', glob=code_glob(language))
         return findings_for_unmatched(
@@ -184,7 +193,7 @@ class AlbHealthCheck(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        target_pat = r'new\s+elbv2\.(ApplicationTargetGroup|NetworkTargetGroup)\(' if language == "typescript" else r'elbv2\.(ApplicationTargetGroup|NetworkTargetGroup)\('
+        target_pat = pick(language, r'new\s+elbv2\.(ApplicationTargetGroup|NetworkTargetGroup)\(', r'elbv2\.(ApplicationTargetGroup|NetworkTargetGroup)\(', lambda lang: construct(lang, "ApplicationTargetGroup", "NetworkTargetGroup"))
         targets = rg(repo_path, target_pat, glob=code_glob(language))
         health = rg(repo_path, r'healthCheck\s*:|configureHealthCheck', glob=code_glob(language))
         out: List[Finding] = []
@@ -215,7 +224,7 @@ class SqsDlqMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sqs_pat = r'new\s+sqs\.Queue\(' if language == "typescript" else r'sqs\.Queue\('
+        sqs_pat = pick(language, r'new\s+sqs\.Queue\(', r'sqs\.Queue\(', lambda lang: construct(lang, "Queue"))
         queues = rg(repo_path, sqs_pat, glob=code_glob(language))
         dlq = rg(
             repo_path,
@@ -242,7 +251,7 @@ class LambdaTimeout(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        lambda_pat = r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(' if language == "typescript" else r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\('
+        lambda_pat = pick(language, r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(', r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\(', lambda lang: construct(lang, "Function", "NodejsFunction", "PythonFunction", "DockerImageFunction"))
         lambdas = rg(repo_path, lambda_pat, glob=code_glob(language))
         timeout = rg(
             repo_path,
@@ -269,7 +278,7 @@ class LambdaVpcAccess(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        lambda_pat = r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(' if language == "typescript" else r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\('
+        lambda_pat = pick(language, r'new\s+(lambda\.Function|NodejsFunction|PythonFunction|DockerImageFunction)\(', r'(lambda_.Function|aws_lambda_python_alpha.PythonFunction|aws_lambda.Function)\(', lambda lang: construct(lang, "Function", "NodejsFunction", "PythonFunction", "DockerImageFunction"))
         lambdas = rg(repo_path, lambda_pat, glob=code_glob(language))
         rds_or_cache = rg(repo_path, r'DatabaseInstance|DatabaseCluster|CfnCacheCluster', glob=code_glob(language))
         vpc_config = rg(repo_path, r'vpc\s*:\s*|vpcSubnets', glob=code_glob(language))
@@ -313,7 +322,7 @@ class NatGatewaySingleAz(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        nat_pat = r'natGateways\s*:\s*1(?![0-9])|maxAzs\s*:\s*1(?![0-9])' if language == "typescript" else r'nat_gateways\s*=\s*1(?![0-9])'
+        nat_pat = pick(language, r'natGateways\s*:\s*1(?![0-9])|maxAzs\s*:\s*1(?![0-9])', r'nat_gateways\s*=\s*1(?![0-9])', _SINGLE_NAT)
         single_nat = rg(repo_path, nat_pat, glob=code_glob(language))
         out: List[Finding] = []
         for f, ln, txt in single_nat[:1]:
@@ -401,7 +410,7 @@ class StepFunctionsRetry(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sfn_pat = r'new\s+sfn\.StateMachine\(' if language == "typescript" else r'sfn\.StateMachine\('
+        sfn_pat = pick(language, r'new\s+sfn\.StateMachine\(', r'sfn\.StateMachine\(', lambda lang: construct(lang, "StateMachine"))
         sfns = rg(repo_path, sfn_pat, glob=code_glob(language))
         retry = rg(repo_path, r'addRetry|addCatch|retryOnServiceExceptions', glob=code_glob(language))
         out: List[Finding] = []
@@ -432,7 +441,7 @@ class ElastiCacheMultiAz(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cache_pat = r'new\s+elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(' if language == "typescript" else r'elasticache\.(CfnCacheCluster|CfnReplicationGroup)\('
+        cache_pat = pick(language, r'new\s+elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', r'elasticache\.(CfnCacheCluster|CfnReplicationGroup)\(', lambda lang: construct(lang, "CfnCacheCluster", "CfnReplicationGroup"))
         caches = rg(repo_path, cache_pat, glob=code_glob(language))
         multi_az = rg(repo_path, r'automaticFailoverEnabled|multiAzEnabled', glob=code_glob(language))
         out: List[Finding] = []
@@ -462,7 +471,7 @@ class EfsBackupPolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        efs_pat = r'new\s+efs\.FileSystem\(' if language == "typescript" else r'efs\.FileSystem\('
+        efs_pat = pick(language, r'new\s+efs\.FileSystem\(', r'efs\.FileSystem\(', lambda lang: construct(lang, "FileSystem"))
         filesystems = rg(repo_path, efs_pat, glob=code_glob(language))
         backup = rg(repo_path, r'enableAutomaticBackups|backupPolicy', glob=code_glob(language))
         out: List[Finding] = []
@@ -493,7 +502,7 @@ class EfsLifecyclePolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        efs_pat = r'new\s+efs\.FileSystem\(' if language == "typescript" else r'efs\.FileSystem\('
+        efs_pat = pick(language, r'new\s+efs\.FileSystem\(', r'efs\.FileSystem\(', lambda lang: construct(lang, "FileSystem"))
         filesystems = rg(repo_path, efs_pat, glob=code_glob(language))
         lifecycle = rg(repo_path, r'lifecyclePolicy|transitionToIA', glob=code_glob(language))
         out: List[Finding] = []
@@ -524,7 +533,7 @@ class KinesisRetention(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        kinesis_pat = r'new\s+kinesis\.(Stream|CfnStream)\(' if language == "typescript" else r'kinesis\.(Stream|CfnStream)\('
+        kinesis_pat = pick(language, r'new\s+kinesis\.(Stream|CfnStream)\(', r'kinesis\.(Stream|CfnStream)\(', lambda lang: construct(lang, "Stream", "CfnStream"))
         streams = rg(repo_path, kinesis_pat, glob=code_glob(language))
         retention = rg(repo_path, r'retentionPeriod.*days\([7-9]|[1-9][0-9]|[1-3][0-9][0-9]\)', glob=code_glob(language))
         out: List[Finding] = []
@@ -554,7 +563,7 @@ class GlobalAcceleratorHealthChecks(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ga_pat = r'new\s+globalaccelerator\.(Accelerator|CfnAccelerator)\(' if language == "typescript" else r'globalaccelerator\.(Accelerator|CfnAccelerator)\('
+        ga_pat = pick(language, r'new\s+globalaccelerator\.(Accelerator|CfnAccelerator)\(', r'globalaccelerator\.(Accelerator|CfnAccelerator)\(', lambda lang: construct(lang, "Accelerator", "CfnAccelerator"))
         accelerators = rg(repo_path, ga_pat, glob=code_glob(language))
         health = rg(repo_path, r'healthCheckProtocol|healthCheckPath', glob=code_glob(language))
         out: List[Finding] = []
@@ -585,7 +594,7 @@ class CodePipelineApproval(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        pipeline_pat = r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(' if language == "typescript" else r'codepipeline\.(Pipeline|CfnPipeline)\('
+        pipeline_pat = pick(language, r'new\s+codepipeline\.(Pipeline|CfnPipeline)\(', r'codepipeline\.(Pipeline|CfnPipeline)\(', lambda lang: construct(lang, "Pipeline", "CfnPipeline"))
         pipelines = rg(repo_path, pipeline_pat, glob=code_glob(language))
         approval = rg(repo_path, r'ManualApprovalAction|approval', glob=code_glob(language))
         production = rg(repo_path, r'prod|production', glob=code_glob(language))
@@ -617,7 +626,7 @@ class AcmCertificateValidation(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        acm_pat = r'new\s+acm\.(Certificate|DnsValidatedCertificate)\(' if language == "typescript" else r'acm\.(Certificate|DnsValidatedCertificate)\('
+        acm_pat = pick(language, r'new\s+acm\.(Certificate|DnsValidatedCertificate)\(', r'acm\.(Certificate|DnsValidatedCertificate)\(', lambda lang: construct(lang, "Certificate", "DnsValidatedCertificate"))
         certs = rg(repo_path, acm_pat, glob=code_glob(language))
         validation = rg(repo_path, r'validation.*CertificateValidation\.(fromDns|fromEmail)', glob=code_glob(language))
         out: List[Finding] = []
@@ -648,7 +657,7 @@ class SqsVisibilityTimeout(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sqs_pat = r'new\s+sqs\.Queue\(' if language == "typescript" else r'sqs\.Queue\('
+        sqs_pat = pick(language, r'new\s+sqs\.Queue\(', r'sqs\.Queue\(', lambda lang: construct(lang, "Queue"))
         queues = rg(repo_path, sqs_pat, glob=code_glob(language))
         visibility = rg(repo_path, r'visibilityTimeout|visibility_timeout', glob=code_glob(language))
         out: List[Finding] = []
@@ -678,7 +687,7 @@ class S3ReplicationMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        bucket_pat = r'new\s+s3\.Bucket\(' if language == "typescript" else r's3\.Bucket\('
+        bucket_pat = pick(language, r'new\s+s3\.Bucket\(', r's3\.Bucket\(', lambda lang: construct(lang, "Bucket"))
         buckets = rg(repo_path, bucket_pat, glob=code_glob(language))
         replication = rg(repo_path, r'replicationRule|replicationConfiguration|enableReplication', glob=code_glob(language))
         out: List[Finding] = []
@@ -708,7 +717,7 @@ class LambdaReservedConcurrency(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        lambda_pat = r'new\s+(lambda\.Function|NodejsFunction|PythonFunction)\(' if language == "typescript" else r'(lambda_.Function|aws_lambda.Function)\('
+        lambda_pat = pick(language, r'new\s+(lambda\.Function|NodejsFunction|PythonFunction)\(', r'(lambda_.Function|aws_lambda.Function)\(', lambda lang: construct(lang, "Function", "NodejsFunction", "PythonFunction"))
         lambdas = rg(repo_path, lambda_pat, glob=code_glob(language))
         reserved = rg(repo_path, r'reservedConcurrentExecutions|reserved_concurrent_executions', glob=code_glob(language))
         out: List[Finding] = []
@@ -735,7 +744,7 @@ class ApiGatewayRequestValidator(Rule):
     recommendation = "Add request validators to API Gateway to reject malformed requests early."
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        api_pat = r'new\s+(apigateway\.RestApi|RestApi)\(' if language == "typescript" else r'(apigateway.RestApi|RestApi)\('
+        api_pat = pick(language, r'new\s+(apigateway\.RestApi|RestApi)\(', r'(apigateway.RestApi|RestApi)\(', lambda lang: construct(lang, "RestApi"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
         validator = rg(repo_path, r'requestValidator|RequestValidator|addRequestValidator', glob=code_glob(language))
         out: List[Finding] = []
@@ -766,7 +775,7 @@ class EventBridgeRetryPolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rule_pat = r'new\s+events\.Rule\(' if language == "typescript" else r'events\.Rule\('
+        rule_pat = pick(language, r'new\s+events\.Rule\(', r'events\.Rule\(', lambda lang: construct(lang, "Rule"))
         rules = rg(repo_path, rule_pat, glob=code_glob(language))
         retry = rg(repo_path, r'retryPolicy|retry_policy', glob=code_glob(language))
         out: List[Finding] = []
@@ -797,7 +806,7 @@ class RdsDeletionProtection(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         dbs = rg(repo_path, rds_pat, glob=code_glob(language))
         protection = rg(repo_path, cdk_bool_prop("deletionProtection"), glob=code_glob(language))
         out: List[Finding] = []
@@ -827,7 +836,7 @@ class S3VersioningMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        bucket_pat = r'new\s+s3\.Bucket\(' if language == "typescript" else r's3\.Bucket\('
+        bucket_pat = pick(language, r'new\s+s3\.Bucket\(', r's3\.Bucket\(', lambda lang: construct(lang, "Bucket"))
         buckets = rg(repo_path, bucket_pat, glob=code_glob(language))
         versioning = rg(
             repo_path,

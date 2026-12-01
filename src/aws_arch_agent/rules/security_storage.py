@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick, prop
 from aws_arch_agent.rules.scope import findings_for_unmatched, findings_when_same_file
 from aws_arch_agent.tools.rg import rg
 
@@ -19,13 +20,22 @@ class S3PublicAccessNotBlocked(Rule):
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
         # Heuristic: bucket declared but no blockPublicAccess config in same repo
-        bucket_pat = r'new\s+s3\.Bucket\(' if language == "typescript" else r's3\.Bucket\('
+        bucket_pat = pick(language, r'new\s+s3\.Bucket\(', r's3\.Bucket\(', lambda lang: construct(lang, "Bucket"))
         buckets = rg(repo_path, bucket_pat, glob=code_glob(language))
-        bpa = rg(repo_path, r'block_public_access|blockPublicAccess\s*:\s*s3\.BlockPublicAccess', glob=code_glob(language))
-        suggested = (
-            'new s3.Bucket(this, "B", {\n  blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,\n});'
-            if language == "typescript"
-            else 's3.Bucket(self, "B", block_public_access=s3.BlockPublicAccess.BLOCK_ALL)'
+        bpa_pat = r'block_public_access|blockPublicAccess\s*:\s*s3\.BlockPublicAccess'
+        bpa = rg(repo_path, pick(language, bpa_pat, bpa_pat, lambda lang: prop(lang, "blockPublicAccess")), glob=code_glob(language))
+        suggested = pick(
+            language,
+            'new s3.Bucket(this, "B", {\n  blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,\n});',
+            's3.Bucket(self, "B", block_public_access=s3.BlockPublicAccess.BLOCK_ALL)',
+            {
+                "java": 'Bucket.Builder.create(this, "B")\n'
+                '    .blockPublicAccess(BlockPublicAccess.BLOCK_ALL)\n    .build();',
+                "csharp": 'new Bucket(this, "B", new BucketProps\n{\n'
+                '    BlockPublicAccess = BlockPublicAccess.BLOCK_ALL,\n});',
+                "go": 'awss3.NewBucket(stack, jsii.String("B"), &awss3.BucketProps{\n'
+                '\tBlockPublicAccess: awss3.BlockPublicAccess_BLOCK_ALL(),\n})',
+            },
         )
         return findings_for_unmatched(
             self,
@@ -54,10 +64,18 @@ class S3EncryptionMissing(Rule):
         disabled = rg(repo_path, r"BucketEncryption\.UNENCRYPTED", glob=code_glob(language))
         out: List[Finding] = []
         for f, ln, txt in disabled:
-            suggested = (
-                'new s3.Bucket(this, "B", { encryption: s3.BucketEncryption.S3_MANAGED });'
-                if language == "typescript"
-                else 's3.Bucket(self, "B", encryption=s3.BucketEncryption.S3_MANAGED)'
+            suggested = pick(
+                language,
+                'new s3.Bucket(this, "B", { encryption: s3.BucketEncryption.S3_MANAGED });',
+                's3.Bucket(self, "B", encryption=s3.BucketEncryption.S3_MANAGED)',
+                {
+                    "java": 'Bucket.Builder.create(this, "B")'
+                    '.encryption(BucketEncryption.S3_MANAGED).build();',
+                    "csharp": 'new Bucket(this, "B", new BucketProps '
+                    '{ Encryption = BucketEncryption.S3_MANAGED });',
+                    "go": 'awss3.NewBucket(stack, jsii.String("B"), &awss3.BucketProps{'
+                    'Encryption: awss3.BucketEncryption_S3_MANAGED})',
+                },
             )
             out.append(Finding(
                 id=self.id,
@@ -86,7 +104,7 @@ class DynamoDbEncryptionMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ddb_pat = r'new\s+(dynamodb\.Table|Table)\(' if language == "typescript" else r'(dynamodb.Table|aws_dynamodb.Table)\('
+        ddb_pat = pick(language, r'new\s+(dynamodb\.Table|Table)\(', r'(dynamodb.Table|aws_dynamodb.Table)\(', lambda lang: construct(lang, "Table"))
         tables = rg(repo_path, ddb_pat, glob=code_glob(language))
         enc = rg(repo_path, r'encryption\s*:\s*(TableEncryption\.|dynamodb\.TableEncryption\.)|(AWS_MANAGED|CUSTOMER_MANAGED)', glob=code_glob(language))
         return findings_for_unmatched(
@@ -110,7 +128,7 @@ class SqsEncryptionMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sqs_pat = r'new\s+sqs\.Queue\(' if language == "typescript" else r'sqs\.Queue\('
+        sqs_pat = pick(language, r'new\s+sqs\.Queue\(', r'sqs\.Queue\(', lambda lang: construct(lang, "Queue"))
         queues = rg(repo_path, sqs_pat, glob=code_glob(language))
         enc = rg(
             repo_path,
@@ -135,7 +153,7 @@ class SnsEncryptionMissing(Rule):
     recommendation = "Enable SNS topic encryption with KMS. In CDK: masterKey: kms.Key"
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        sns_pat = r'new\s+sns\.Topic\(' if language == "typescript" else r'sns\.Topic\('
+        sns_pat = pick(language, r'new\s+sns\.Topic\(', r'sns\.Topic\(', lambda lang: construct(lang, "Topic"))
         topics = rg(repo_path, sns_pat, glob=code_glob(language))
         enc = rg(
             repo_path,
@@ -160,7 +178,7 @@ class EfsEncryptionMissing(Rule):
     recommendation = "Enable encryption at rest for EFS file systems. In CDK: encrypted: true"
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        efs_pat = r'new\s+efs\.FileSystem\(' if language == "typescript" else r'efs\.FileSystem\('
+        efs_pat = pick(language, r'new\s+efs\.FileSystem\(', r'efs\.FileSystem\(', lambda lang: construct(lang, "FileSystem"))
         filesystems = rg(repo_path, efs_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encrypted\s*:\s*true', glob=code_glob(language))
         out: List[Finding] = []
@@ -192,7 +210,7 @@ class KinesisEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        kinesis_pat = r'new\s+kinesis\.(Stream|CfnStream)\(' if language == "typescript" else r'kinesis\.(Stream|CfnStream)\('
+        kinesis_pat = pick(language, r'new\s+kinesis\.(Stream|CfnStream)\(', r'kinesis\.(Stream|CfnStream)\(', lambda lang: construct(lang, "Stream", "CfnStream"))
         streams = rg(repo_path, kinesis_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encryption\s*:\s*StreamEncryption|encryptionType.*KMS', glob=code_glob(language))
         out: List[Finding] = []
@@ -224,7 +242,7 @@ class OpenSearchEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        os_pat = r'new\s+opensearch\.(Domain|CfnDomain)\(' if language == "typescript" else r'opensearch\.(Domain|CfnDomain)\('
+        os_pat = pick(language, r'new\s+opensearch\.(Domain|CfnDomain)\(', r'opensearch\.(Domain|CfnDomain)\(', lambda lang: construct(lang, "Domain", "CfnDomain"))
         domains = rg(repo_path, os_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encryptionAtRest.*enabled.*true|nodeToNodeEncryption.*true', glob=code_glob(language))
         out: List[Finding] = []
@@ -256,7 +274,7 @@ class OpenSearchFineGrainedAccess(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        os_pat = r'new\s+opensearch\.(Domain|CfnDomain)\(' if language == "typescript" else r'opensearch\.(Domain|CfnDomain)\('
+        os_pat = pick(language, r'new\s+opensearch\.(Domain|CfnDomain)\(', r'opensearch\.(Domain|CfnDomain)\(', lambda lang: construct(lang, "Domain", "CfnDomain"))
         domains = rg(repo_path, os_pat, glob=code_glob(language))
         fgac = rg(repo_path, r'fineGrainedAccessControl.*enabled|masterUserOptions', glob=code_glob(language))
         out: List[Finding] = []
@@ -288,7 +306,7 @@ class OpenSearchVpcOnly(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        os_pat = r'new\s+opensearch\.(Domain|CfnDomain)\(' if language == "typescript" else r'opensearch\.(Domain|CfnDomain)\('
+        os_pat = pick(language, r'new\s+opensearch\.(Domain|CfnDomain)\(', r'opensearch\.(Domain|CfnDomain)\(', lambda lang: construct(lang, "Domain", "CfnDomain"))
         domains = rg(repo_path, os_pat, glob=code_glob(language))
         vpc = rg(repo_path, r'vpcSubnets|vpc\s*:', glob=code_glob(language))
         out: List[Finding] = []
@@ -320,7 +338,7 @@ class AthenaEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        athena_pat = r'new\s+athena\.(CfnWorkGroup|Workgroup)\(' if language == "typescript" else r'athena\.(CfnWorkGroup|Workgroup)\('
+        athena_pat = pick(language, r'new\s+athena\.(CfnWorkGroup|Workgroup)\(', r'athena\.(CfnWorkGroup|Workgroup)\(', lambda lang: construct(lang, "CfnWorkGroup", "Workgroup"))
         workgroups = rg(repo_path, athena_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encryptionConfiguration|resultConfigurationUpdates.*encryption', glob=code_glob(language))
         out: List[Finding] = []
@@ -352,7 +370,7 @@ class GlueEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        glue_pat = r'new\s+glue\.(Job|CfnJob)\(' if language == "typescript" else r'glue\.(Job|CfnJob)\('
+        glue_pat = pick(language, r'new\s+glue\.(Job|CfnJob)\(', r'glue\.(Job|CfnJob)\(', lambda lang: construct(lang, "Job", "CfnJob"))
         jobs = rg(repo_path, glue_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'securityConfiguration|encryptionConfiguration', glob=code_glob(language))
         out: List[Finding] = []
@@ -384,7 +402,7 @@ class MskEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        msk_pat = r'new\s+msk\.(Cluster|CfnCluster)\(' if language == "typescript" else r'msk\.(Cluster|CfnCluster)\('
+        msk_pat = pick(language, r'new\s+msk\.(Cluster|CfnCluster)\(', r'msk\.(Cluster|CfnCluster)\(', lambda lang: construct(lang, "Cluster", "CfnCluster"))
         clusters = rg(repo_path, msk_pat, glob=code_glob(language))
         encryption = rg(repo_path, r'encryptionInTransit|clientBroker.*TLS', glob=code_glob(language))
         out: List[Finding] = []
@@ -416,7 +434,7 @@ class MskAuthentication(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        msk_pat = r'new\s+msk\.(Cluster|CfnCluster)\(' if language == "typescript" else r'msk\.(Cluster|CfnCluster)\('
+        msk_pat = pick(language, r'new\s+msk\.(Cluster|CfnCluster)\(', r'msk\.(Cluster|CfnCluster)\(', lambda lang: construct(lang, "Cluster", "CfnCluster"))
         clusters = rg(repo_path, msk_pat, glob=code_glob(language))
         auth = rg(repo_path, r'clientAuthentication|sasl|tls', glob=code_glob(language))
         out: List[Finding] = []
@@ -448,7 +466,7 @@ class RedshiftEncryptionMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rs_pat = r'new\s+redshift\.(Cluster|CfnCluster)\(' if language == "typescript" else r'redshift\.(Cluster|CfnCluster)\('
+        rs_pat = pick(language, r'new\s+redshift\.(Cluster|CfnCluster)\(', r'redshift\.(Cluster|CfnCluster)\(', lambda lang: construct(lang, "Cluster", "CfnCluster"))
         clusters = rg(repo_path, rs_pat, glob=code_glob(language))
         enc = rg(repo_path, r'encrypted\s*:\s*true|encryption.*KMS', glob=code_glob(language))
         out: List[Finding] = []
@@ -479,7 +497,7 @@ class DocumentDbEncryptionMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        docdb_pat = r'new\s+docdb\.(DatabaseCluster|CfnDBCluster)\(' if language == "typescript" else r'docdb\.(DatabaseCluster|CfnDBCluster)\('
+        docdb_pat = pick(language, r'new\s+docdb\.(DatabaseCluster|CfnDBCluster)\(', r'docdb\.(DatabaseCluster|CfnDBCluster)\(', lambda lang: construct(lang, "DatabaseCluster", "CfnDBCluster"))
         clusters = rg(repo_path, docdb_pat, glob=code_glob(language))
         enc = rg(repo_path, r'storageEncrypted\s*:\s*true|storage_encrypted\s*:\s*True', glob=code_glob(language))
         out: List[Finding] = []
@@ -510,7 +528,7 @@ class NeptuneEncryptionMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        neptune_pat = r'new\s+neptune\.(DatabaseCluster|CfnDBCluster)\(' if language == "typescript" else r'neptune\.(DatabaseCluster|CfnDBCluster)\('
+        neptune_pat = pick(language, r'new\s+neptune\.(DatabaseCluster|CfnDBCluster)\(', r'neptune\.(DatabaseCluster|CfnDBCluster)\(', lambda lang: construct(lang, "DatabaseCluster", "CfnDBCluster"))
         clusters = rg(repo_path, neptune_pat, glob=code_glob(language))
         enc = rg(repo_path, r'storageEncrypted\s*:\s*true|storage_encrypted\s*:\s*True', glob=code_glob(language))
         out: List[Finding] = []
@@ -541,7 +559,7 @@ class CloudWatchLogsKmsEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        log_pat = r'new\s+logs\.(LogGroup|LogGroupBase)\(' if language == "typescript" else r'logs\.(LogGroup|LogGroupBase)\('
+        log_pat = pick(language, r'new\s+logs\.(LogGroup|LogGroupBase)\(', r'logs\.(LogGroup|LogGroupBase)\(', lambda lang: construct(lang, "LogGroup", "LogGroupBase"))
         log_groups = rg(repo_path, log_pat, glob=code_glob(language))
         kms = rg(repo_path, r'encryptionKey|encryption_key|kmsKey', glob=code_glob(language))
         out: List[Finding] = []
@@ -570,7 +588,7 @@ class BackupVaultEncryption(Rule):
     recommendation = "Configure KMS encryption for Backup vaults. In CDK: encryptionKeyArn property"
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        vault_pat = r'new\s+backup\.(BackupVault|CfnBackupVault)\(' if language == "typescript" else r'backup\.(BackupVault|CfnBackupVault)\('
+        vault_pat = pick(language, r'new\s+backup\.(BackupVault|CfnBackupVault)\(', r'backup\.(BackupVault|CfnBackupVault)\(', lambda lang: construct(lang, "BackupVault", "CfnBackupVault"))
         vaults = rg(repo_path, vault_pat, glob=code_glob(language))
         enc = rg(repo_path, r'encryptionKeyArn|encryption_key_arn', glob=code_glob(language))
         out: List[Finding] = []
@@ -602,7 +620,7 @@ class RdsPubliclyAccessible(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        rds_pat = r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(' if language == "typescript" else r'rds\.(DatabaseInstance|DatabaseCluster)\('
+        rds_pat = pick(language, r'new\s+rds\.(DatabaseInstance|DatabaseCluster)\(', r'rds\.(DatabaseInstance|DatabaseCluster)\(', lambda lang: construct(lang, "DatabaseInstance", "DatabaseCluster"))
         glob = code_glob(language)
         dbs = rg(repo_path, rds_pat, glob=glob)
         public_true = rg(

@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
 
@@ -28,7 +29,7 @@ class ApiGatewayAuthMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        api_pat = r'new\s+(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(' if language == "typescript" else r'(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\('
+        api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', r'(apigateway\.(RestApi|HttpApi)|RestApi|HttpApi)\(', lambda lang: construct(lang, "RestApi", "HttpApi"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
         auth = rg(repo_path, r'authorizer|authorizationType|ApiKeyRequired|CognitoUserPoolsAuthorizer|LambdaAuthorizer', glob=code_glob(language))
         out: List[Finding] = []
@@ -60,7 +61,7 @@ class ApiGatewayTlsVersion(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        api_pat = r'new\s+(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\(' if language == "typescript" else r'(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\('
+        api_pat = pick(language, r'new\s+(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\(', r'(apigateway\.(RestApi|HttpApi|DomainName)|RestApi|HttpApi|DomainName)\(', lambda lang: construct(lang, "RestApi", "HttpApi", "DomainName"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
         tls = rg(repo_path, r'securityPolicy.*TLS_1_2|minimumTlsVersion', glob=code_glob(language))
         out: List[Finding] = []
@@ -92,7 +93,7 @@ class AlbHttpsRedirect(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        alb_pat = r'new\s+elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\(' if language == "typescript" else r'elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\('
+        alb_pat = pick(language, r'new\s+elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\(', r'elbv2\.(ApplicationLoadBalancer|NetworkLoadBalancer)\(', lambda lang: construct(lang, "ApplicationLoadBalancer", "NetworkLoadBalancer"))
         albs = rg(repo_path, alb_pat, glob=code_glob(language))
         redirect = rg(
             repo_path,
@@ -120,7 +121,7 @@ class AlbSslPolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        alb_pat = r'new\s+elbv2\.ApplicationLoadBalancer\(' if language == "typescript" else r'elbv2\.ApplicationLoadBalancer\('
+        alb_pat = pick(language, r'new\s+elbv2\.ApplicationLoadBalancer\(', r'elbv2\.ApplicationLoadBalancer\(', lambda lang: construct(lang, "ApplicationLoadBalancer"))
         glob = code_glob(language)
         albs = rg(repo_path, alb_pat, glob=glob)
         good = rg(repo_path, _GOOD_SSL, glob=glob)
@@ -143,7 +144,7 @@ class CloudFrontHttpsOnly(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cf_pat = r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(' if language == "typescript" else r'cloudfront\.(Distribution|CloudFrontWebDistribution)\('
+        cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
         https = rg(
             repo_path,
@@ -171,7 +172,7 @@ class CloudFrontLegacyTls(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cf_pat = r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(' if language == "typescript" else r'cloudfront\.(Distribution|CloudFrontWebDistribution)\('
+        cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
         tls = rg(repo_path, r'minimumProtocolVersion.*TLSv1\.2|SecurityPolicyProtocol\.TLS_V1_2', glob=code_glob(language))
         out: List[Finding] = []
@@ -203,7 +204,7 @@ class AppSyncLogging(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        appsync_pat = r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(' if language == "typescript" else r'appsync\.(GraphqlApi|CfnGraphQLApi)\('
+        appsync_pat = pick(language, r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(', r'appsync\.(GraphqlApi|CfnGraphQLApi)\(', lambda lang: construct(lang, "GraphqlApi", "CfnGraphQLApi"))
         apis = rg(repo_path, appsync_pat, glob=code_glob(language))
         logging = rg(repo_path, r'logConfig|fieldLogLevel', glob=code_glob(language))
         out: List[Finding] = []
@@ -234,7 +235,7 @@ class AppSyncWaf(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        appsync_pat = r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(' if language == "typescript" else r'appsync\.(GraphqlApi|CfnGraphQLApi)\('
+        appsync_pat = pick(language, r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(', r'appsync\.(GraphqlApi|CfnGraphQLApi)\(', lambda lang: construct(lang, "GraphqlApi", "CfnGraphQLApi"))
         apis = rg(repo_path, appsync_pat, glob=code_glob(language))
         waf = rg(repo_path, r'CfnWebACL|wafv2.*GraphQL', glob=code_glob(language))
         out: List[Finding] = []

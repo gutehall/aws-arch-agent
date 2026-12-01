@@ -573,7 +573,7 @@ def _with_ai_repo_findings(findings: List[Finding], state: State, ctx: RepoConte
              if r.id not in have]
     if not rules:
         return findings
-    new, _warned = run_all_rules(Path(state["repo_path"]), rules, ["typescript"])
+    new, _warned = run_all_rules(Path(state["repo_path"]), rules, _languages_to_scan(ctx.language))
     return [*findings, *_shown(new, state)]
 
 

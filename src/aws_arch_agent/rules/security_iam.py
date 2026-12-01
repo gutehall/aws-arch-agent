@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, cast
 from aws_arch_agent.models import Finding, Severity
 from aws_arch_agent.rules.base import Rule, cdk_bool_prop, code_glob
+from aws_arch_agent.rules.cdk_patterns import STACK_CLASS, construct, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched, findings_when_same_file
 from aws_arch_agent.tools.files import read_text_safe
 from aws_arch_agent.tools.rg import rg
@@ -92,16 +93,30 @@ class IamAdministratorAccess(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        suggested = (
+        suggested = pick(
+            language,
             "role.addToPolicy(new iam.PolicyStatement({\n"
             "  actions: ['s3:GetObject'],\n"
             "  resources: [bucket.arnForObjects('*')],\n"
-            "}));  // or bucket.grantRead(role)"
-            if language == "typescript"
-            else "role.add_to_policy(iam.PolicyStatement(\n"
+            "}));  // or bucket.grantRead(role)",
+            "role.add_to_policy(iam.PolicyStatement(\n"
             "    actions=['s3:GetObject'],\n"
             "    resources=[bucket.arn_for_objects('*')],\n"
-            "))  # or bucket.grant_read(role)"
+            "))  # or bucket.grant_read(role)",
+            {
+                "java": "role.addToPolicy(PolicyStatement.Builder.create()\n"
+                "    .actions(List.of(\"s3:GetObject\"))\n"
+                "    .resources(List.of(bucket.arnForObjects(\"*\")))\n"
+                "    .build());  // or bucket.grantRead(role)",
+                "csharp": "role.AddToPolicy(new PolicyStatement(new PolicyStatementProps\n{\n"
+                "    Actions = new[] { \"s3:GetObject\" },\n"
+                "    Resources = new[] { bucket.ArnForObjects(\"*\") },\n"
+                "}));  // or bucket.GrantRead(role)",
+                "go": "role.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{\n"
+                "\tActions:   jsii.Strings(\"s3:GetObject\"),\n"
+                "\tResources: jsii.Strings(bucket.ArnForObjects(jsii.String(\"*\"))),\n"
+                "}))  // or bucket.GrantRead(role, nil)",
+            },
         )
         return [
             Finding(
@@ -158,7 +173,7 @@ class SecretsManagerRotation(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        secret_pat = r'new\s+secretsmanager\.Secret\(' if language == "typescript" else r'secretsmanager\.Secret\('
+        secret_pat = pick(language, r'new\s+secretsmanager\.Secret\(', r'secretsmanager\.Secret\(', lambda lang: construct(lang, "Secret"))
         secrets = rg(repo_path, secret_pat, glob=code_glob(language))
         rotation = rg(repo_path, r'addRotationSchedule|rotationSchedule', glob=code_glob(language))
         out: List[Finding] = []
@@ -259,7 +274,7 @@ class KmsKeyRotation(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        kms_pat = r'new\s+kms\.Key\(' if language == "typescript" else r'kms\.Key\('
+        kms_pat = pick(language, r'new\s+kms\.Key\(', r'kms\.Key\(', lambda lang: construct(lang, "Key"))
         keys = rg(repo_path, kms_pat, glob=code_glob(language))
         rotation = rg(
             repo_path,
@@ -339,7 +354,7 @@ class SsmParameterEncryption(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        ssm_pat = r'new\s+ssm\.(StringParameter|CfnParameter)\(' if language == "typescript" else r'ssm\.(StringParameter|CfnParameter)\('
+        ssm_pat = pick(language, r'new\s+ssm\.(StringParameter|CfnParameter)\(', r'ssm\.(StringParameter|CfnParameter)\(', lambda lang: construct(lang, "StringParameter", "CfnParameter"))
         params = rg(repo_path, ssm_pat, glob=code_glob(language))
         secure = rg(repo_path, r'ParameterType\.SECURE_STRING|type.*SecureString', glob=code_glob(language))
         out: List[Finding] = []
@@ -371,7 +386,7 @@ class CognitoMfaMissing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cognito_pat = r'new\s+cognito\.UserPool\(' if language == "typescript" else r'cognito\.UserPool\('
+        cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
         mfa = rg(repo_path, r'mfa\s*:\s*cognito\.Mfa\.REQUIRED|mfa.*REQUIRED', glob=code_glob(language))
         out: List[Finding] = []
@@ -403,7 +418,7 @@ class CognitoPasswordPolicy(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cognito_pat = r'new\s+cognito\.UserPool\(' if language == "typescript" else r'cognito\.UserPool\('
+        cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
         policy = rg(repo_path, r'passwordPolicy\s*:|minLength.*12|requireUppercase.*true', glob=code_glob(language))
         return findings_for_unmatched(
@@ -427,7 +442,7 @@ class CognitoAdvancedSecurity(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cognito_pat = r'new\s+cognito\.UserPool\(' if language == "typescript" else r'cognito\.UserPool\('
+        cognito_pat = pick(language, r'new\s+cognito\.UserPool\(', r'cognito\.UserPool\(', lambda lang: construct(lang, "UserPool"))
         pools = rg(repo_path, cognito_pat, glob=code_glob(language))
         advanced = rg(repo_path, r'advancedSecurityMode.*ENFORCED|userPoolAddOns', glob=code_glob(language))
         out: List[Finding] = []
@@ -459,7 +474,7 @@ class StackTerminationProtection(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        stack_pat = r'class\s+\w+\s+extends\s+Stack|super\(scope.*Stack' if language == "typescript" else r'class.*Stack\)|Stack\(scope'
+        stack_pat = pick(language, r'class\s+\w+\s+extends\s+Stack|super\(scope.*Stack', r'class.*Stack\)|Stack\(scope', STACK_CLASS)
         stacks = rg(repo_path, stack_pat, glob=code_glob(language))
         protection = rg(repo_path, cdk_bool_prop("terminationProtection"), glob=code_glob(language))
         out: List[Finding] = []
@@ -490,7 +505,7 @@ class MacieNotEnabled(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        s3_buckets = rg(repo_path, r'new\s+s3\.Bucket\(' if language == "typescript" else r's3\.Bucket\(', glob=code_glob(language))
+        s3_buckets = rg(repo_path, pick(language, r'new\s+s3\.Bucket\(', r's3\.Bucket\(', lambda lang: construct(lang, "Bucket")), glob=code_glob(language))
         macie = rg(repo_path, r'macie|Macie|CfnSession', glob=code_glob(language))
         out: List[Finding] = []
         if s3_buckets and not macie:

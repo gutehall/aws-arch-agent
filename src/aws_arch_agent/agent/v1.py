@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from aws_arch_agent.models import IacSource, RepoContext, Finding
 from aws_arch_agent.rules.registry import ALL_RULES
@@ -39,7 +39,7 @@ from aws_arch_agent.agent.hypotheses import find_hypotheses
 from aws_arch_agent.progress import report
 from aws_arch_agent.tools.llm import NO_LLM, LLMClient, LLMResult, aggregate_results
 from aws_arch_agent.tools.files import iter_files, read_text_safe, truncation_notes, walk_files
-from aws_arch_agent.tools.cdk_synth import list_templates_from_path
+from aws_arch_agent.tools.cdk_synth import cdk_manifest_languages, list_templates_from_path
 from aws_arch_agent.tools.cfn_yaml import SAM_TRANSFORM, is_cf_template, is_sam_template
 from aws_arch_agent.tools.paths import to_repo_relative
 from aws_arch_agent.tools.rg import limit_to_files
@@ -47,7 +47,9 @@ from aws_arch_agent.tools.rg import limit_to_files
 logger = logging.getLogger(__name__)
 
 
-RepoLanguage = Literal["typescript", "python", "unknown"]
+RepoLanguage = Literal["typescript", "python", "java", "go", "csharp", "unknown"]
+# Every language the CDK source rules read; `unknown` (mixed or unidentified) runs them all.
+CDK_LANGUAGES: tuple[str, ...] = ("typescript", "python", "java", "go", "csharp")
 IAC_CHOICES: tuple[str, ...] = ("auto", "cdk", "cloudformation", "terraform")
 
 
@@ -78,6 +80,11 @@ def _cdk_app_command(repo_path: Path) -> str | None:
     return None
 
 
+_JAVA_CMD = re.compile(r"(?:^|[\s/])(?:mvn|mvnw|gradle|gradlew)\b|exec:java", re.IGNORECASE)
+_GO_CMD = re.compile(r"(?:^|[\s/])go\s+run\b", re.IGNORECASE)
+_DOTNET_CMD = re.compile(r"(?:^|[\s/])dotnet\b", re.IGNORECASE)
+
+
 def _command_languages(app: str) -> set[str]:
     langs: set[str] = set()
     if _PYTHON_CMD.search(app) or re.search(r"\.py\b", app, re.IGNORECASE):
@@ -85,6 +92,12 @@ def _command_languages(app: str) -> set[str]:
     lowered = app.lower()
     if "npx" in lowered or "ts-node" in lowered or re.search(r"\.ts\b", app, re.IGNORECASE):
         langs.add("typescript")
+    if _JAVA_CMD.search(app):
+        langs.add("java")
+    if _GO_CMD.search(app):
+        langs.add("go")
+    if _DOTNET_CMD.search(app):
+        langs.add("csharp")
     return langs
 
 
@@ -119,28 +132,31 @@ def _has_bin_ts(repo_path: Path) -> bool:
 
 
 def detect_language(repo_path: Path) -> RepoLanguage:
-    """Return 'typescript', 'python', or 'unknown' from repo contents.
+    """Return 'typescript', 'python', 'java', 'go', 'csharp', or 'unknown' from repo contents.
 
-    unknown means both languages are scanned. A Python CDK app is not treated
-    as TypeScript just because cdk.json exists.
+    unknown means every CDK language is scanned. A Python CDK app is not treated
+    as TypeScript just because cdk.json exists. Java, Go and C# need their build manifest to
+    name the CDK library (pom.xml or build.gradle, go.mod, a *.csproj).
     """
     app = _cdk_app_command(repo_path)
     from_command = _command_languages(app) if app else set()
+    # Java, Go and C# need their manifest; the command alone does not pick them.
+    others = cdk_manifest_languages(repo_path)
     typescript = "typescript" in from_command or _has_bin_ts(repo_path) or _package_has_cdk(repo_path)
     python = "python" in from_command or (repo_path / "app.py").is_file()
     py_project = (repo_path / "requirements.txt").is_file() or (repo_path / "pyproject.toml").is_file()
-    if py_project and not typescript:
+    if py_project and not typescript and not others:
         python = True
-    # package.json alone is a TypeScript CDK app. It does not override a Python app.
-    if (repo_path / "package.json").is_file() and not python:
+    # package.json alone is a TypeScript CDK app. It does not override a Python, Java, Go or
+    # C# app (a JVM build often carries an empty package.json for tooling).
+    if (repo_path / "package.json").is_file() and not python and not others:
         typescript = True
 
-    if python and typescript:
+    found = [lang for lang, on in (("typescript", typescript), ("python", python)) if on] + sorted(others)
+    if len(found) > 1:
         return "unknown"
-    if python:
-        return "python"
-    if typescript:
-        return "typescript"
+    if found:
+        return cast(RepoLanguage, found[0])
 
     saw_ts = False
     saw_py = False
@@ -176,7 +192,7 @@ def has_cdk_markers(repo_path: Path) -> bool:
     """True when cdk.json, a CDK app command, or a CDK package is present."""
     if (repo_path / "cdk.json").is_file() or _cdk_app_command(repo_path):
         return True
-    return _package_has_cdk(repo_path) or _python_has_cdk(repo_path)
+    return _package_has_cdk(repo_path) or _python_has_cdk(repo_path) or bool(cdk_manifest_languages(repo_path))
 
 
 def is_terraform_file(path: Path) -> bool:
@@ -185,7 +201,7 @@ def is_terraform_file(path: Path) -> bool:
 
 
 def _has_cdk_entrypoint(repo_path: Path) -> bool:
-    return _has_bin_ts(repo_path) or (repo_path / "app.py").is_file()
+    return _has_bin_ts(repo_path) or (repo_path / "app.py").is_file() or bool(cdk_manifest_languages(repo_path))
 
 
 def detect_source(repo_path: Path, files: list[Path] | None = None) -> IacSource:
@@ -233,16 +249,23 @@ def resolve_source(repo_path: Path, iac: str, files: list[Path] | None = None) -
     return choice  # type: ignore[return-value]
 
 
-_CDK_IMPORT = re.compile(r"aws-cdk|aws_cdk|from ['\"]constructs['\"]")
+_CDK_IMPORT = re.compile(
+    r"aws-cdk|aws_cdk|from ['\"]constructs['\"]"
+    r"|software\.amazon\.awscdk|github\.com/aws/aws-cdk-go|\busing\s+Amazon\.CDK\b"
+)
+_CDK_SUFFIXES = frozenset({".ts", ".js", ".py", ".java", ".go", ".cs"})
+# Unit tests by naming convention: FooTest.java, FooTests.cs, foo_test.go.
+# Case-sensitive, so Latest.java and Contest.cs are not tests.
+_LANG_TEST_NAME = re.compile(r"(?:Tests?\.(?:java|cs)|_test\.go)$")
 _TEST_DIRS = frozenset({"test", "tests", "__tests__"})
 
 
 def _is_cdk_source(path: Path, repo_path: Path) -> bool:
     """App code that imports CDK. Tests and type stubs are not infrastructure."""
     name = path.name.lower()
-    if path.suffix.lower() not in {".ts", ".js", ".py"} or name.endswith(".d.ts"):
+    if path.suffix.lower() not in _CDK_SUFFIXES or name.endswith(".d.ts"):
         return False
-    if ".test." in name or ".spec." in name or name.startswith("test_"):
+    if ".test." in name or ".spec." in name or name.startswith("test_") or _LANG_TEST_NAME.search(path.name):
         return False
     if _TEST_DIRS.intersection(path.relative_to(repo_path).parts[:-1]):
         return False
@@ -262,9 +285,9 @@ def iac_files(repo_path: Path, source: IacSource, max_files: int = 400) -> list[
 
 
 def _languages_to_scan(language: str) -> list[str]:
-    """Return list of languages to run rules for (both TS and PY when unknown)."""
+    """Return list of languages to run rules for (every CDK language when unknown)."""
     if language == "unknown":
-        return ["typescript", "python"]
+        return list(CDK_LANGUAGES)
     return [language]
 
 

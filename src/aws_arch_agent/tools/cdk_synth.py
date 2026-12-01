@@ -5,10 +5,46 @@ from typing import Any, List, cast
 import subprocess
 import json
 import os
+import re
 import shutil
 
 from aws_arch_agent.tools.cfn_yaml import TEMPLATE_MAX_BYTES, is_cf_template, load_cfn_yaml
-from aws_arch_agent.tools.files import DEFAULT_EXCLUDES, read_text_capped, resolves_inside
+from aws_arch_agent.tools.files import DEFAULT_EXCLUDES, read_text_capped, read_text_safe, resolves_inside
+
+
+# The build manifest that names the CDK library, per language. A Java, Go or C# app counts
+# only when its manifest does, so a stray command in cdk.json does not pick the language.
+_JAVA_MANIFESTS = ("pom.xml", "build.gradle", "build.gradle.kts")
+_JAVA_CDK = "software.amazon.awscdk"
+_GO_CDK = "github.com/aws/aws-cdk-go"
+_DOTNET_CDK = re.compile(r"""Include\s*=\s*["']Amazon\.CDK""", re.IGNORECASE)
+_CSPROJ_GLOBS = ("*.csproj", "*/*.csproj", "*/*/*.csproj")
+
+
+def csproj_with_cdk(repo_path: Path) -> Path | None:
+    """The first *.csproj (repo root, or up to two directories down) that references Amazon.CDK."""
+    for pattern in _CSPROJ_GLOBS:
+        try:
+            for path in sorted(repo_path.glob(pattern)):
+                if _DOTNET_CDK.search(read_text_safe(path)):
+                    return path
+        except OSError:
+            continue
+    return None
+
+
+def cdk_manifest_languages(repo_path: Path) -> set[str]:
+    """Java, Go and C# CDK apps, from the build manifests that reference the CDK library."""
+    langs: set[str] = set()
+    if any(_JAVA_CDK in read_text_safe(repo_path / name) for name in _JAVA_MANIFESTS
+           if (repo_path / name).is_file()):
+        langs.add("java")
+    go_mod = repo_path / "go.mod"
+    if go_mod.is_file() and _GO_CDK in read_text_safe(go_mod):
+        langs.add("go")
+    if csproj_with_cdk(repo_path) is not None:
+        langs.add("csharp")
+    return langs
 
 
 def _detect_python_app(repo_path: Path) -> str | None:
@@ -29,6 +65,33 @@ def _detect_python_app(repo_path: Path) -> str | None:
     return None
 
 
+def _has_app_command(repo_path: Path) -> bool:
+    try:
+        data = json.loads((repo_path / "cdk.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("app"), str) and bool(data["app"].strip())
+
+
+def fallback_app(repo_path: Path) -> str | None:
+    """The app command for a Java, Go or C# CDK app whose cdk.json names none, or None.
+
+    Java runs Maven when pom.xml names the CDK, else Gradle; Go runs `go run .`; C# runs the
+    *.csproj that references Amazon.CDK. A cdk.json with an app command needs no fallback."""
+    if _has_app_command(repo_path):
+        return None
+    langs = cdk_manifest_languages(repo_path)
+    if "java" in langs:
+        pom = repo_path / "pom.xml"
+        return "mvn -e -q compile exec:java" if pom.is_file() and _JAVA_CDK in read_text_safe(pom) else "gradle run"
+    if "go" in langs:
+        return "go run ."
+    csproj = csproj_with_cdk(repo_path) if "csharp" in langs else None
+    if csproj is not None:
+        return f"dotnet run --project {csproj.relative_to(repo_path).as_posix()}"
+    return None
+
+
 def run_cdk_synth(
     repo_path: Path,
     app: str | None = None,
@@ -36,15 +99,17 @@ def run_cdk_synth(
     timeout_s: int = 180,
     stacks: List[str] | None = None,
 ) -> tuple[int, str, str]:
-    """Run cdk synth in the repo. For Python CDK, uses --app 'python app.py' when needed.
+    """Run cdk synth in the repo. When cdk.json names no app, Python CDK gets --app 'python
+    app.py', and Java, Go and C# get their build tool's command (fallback_app).
 
     A timeout or a missing ``npx`` is a failed synth: non-zero code, empty stdout,
     and the reason in stderr. Callers must not treat those cases as an exception.
     """
     env = os.environ.copy()
     # A Java, Go or C# app has no package.json, so npx would fetch a package: use the CDK
-    # CLI on PATH (npm install -g aws-cdk). A JS app keeps npx and its own aws-cdk version.
-    cdk = shutil.which("cdk") if not (repo_path / "package.json").is_file() else None
+    # CLI on PATH (npm install -g aws-cdk). JS and Python apps keep npx, as before.
+    jsii_app = not (repo_path / "package.json").is_file() and bool(cdk_manifest_languages(repo_path))
+    cdk = shutil.which("cdk") if jsii_app else None
     if cdk:
         cmd: List[str] = [cdk, "synth", "--quiet"]
     else:
@@ -56,6 +121,10 @@ def run_cdk_synth(
         python_app = _detect_python_app(repo_path)
         if python_app:
             cmd += ["--app", python_app]
+    else:
+        other_app = fallback_app(repo_path)
+        if other_app:
+            cmd += ["--app", other_app]
     if stacks:
         # Stack ids are positional; "--" keeps one that starts with "-" from reading as a flag.
         cmd += ["--", *stacks]

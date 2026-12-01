@@ -219,7 +219,7 @@ def test_v2_synthesises_a_cdk_app_in_each_language(language: str) -> None:
     from aws_arch_agent.agent.v1 import detect_language, detect_source
     from aws_arch_agent.agent.v2_graph import analyze_v2
     assert detect_source(fixture) == "cdk"
-    assert detect_language(fixture) == "unknown"  # the V1 source rules read TS and Python only
+    assert detect_language(fixture) == language
     _report, ctx, findings, warnings = analyze_v2(fixture, use_llm=False)
     assert ctx.notes["templates_scanned"] >= 1, warnings
     s3 = {f.id for f in findings if f.id.startswith("CF-S3-") and f.file and "cdk.out" in f.file}
@@ -238,6 +238,8 @@ def test_synth_uses_the_cdk_cli_when_the_app_has_no_package_json(tmp_path: Path,
 
     monkeypatch.setattr(cdk_synth.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(cdk_synth.subprocess, "run", fake_run)
+    (tmp_path / "go.mod").write_text("module x\nrequire github.com/aws/aws-cdk-go/awscdk/v2 v2.170.0\n",
+                                     encoding="utf-8")
     cdk_synth.run_cdk_synth(tmp_path)
     assert seen["cmd"][:2] == ["/usr/bin/cdk", "synth"]  # type: ignore[index]
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")

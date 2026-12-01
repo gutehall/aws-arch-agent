@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List
 from aws_arch_agent.models import Finding
 from aws_arch_agent.rules.base import Rule, code_glob
+from aws_arch_agent.rules.cdk_patterns import construct, pick
 from aws_arch_agent.rules.scope import findings_for_unmatched
 from aws_arch_agent.tools.rg import rg
 
@@ -88,7 +89,7 @@ class ApiGatewayCaching(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        api_pat = r'new\s+(apigateway\.(RestApi|Stage)|RestApi)\(' if language == "typescript" else r'(apigateway\.(RestApi|Stage)|RestApi)\('
+        api_pat = pick(language, r'new\s+(apigateway\.(RestApi|Stage)|RestApi)\(', r'(apigateway\.(RestApi|Stage)|RestApi)\(', lambda lang: construct(lang, "RestApi", "Stage"))
         apis = rg(repo_path, api_pat, glob=code_glob(language))
         caching = rg(repo_path, r'cachingEnabled|cacheClusterEnabled', glob=code_glob(language))
         out: List[Finding] = []
@@ -119,7 +120,7 @@ class CloudFrontCaching(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        cf_pat = r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(' if language == "typescript" else r'cloudfront\.(Distribution|CloudFrontWebDistribution)\('
+        cf_pat = pick(language, r'new\s+cloudfront\.(Distribution|CloudFrontWebDistribution)\(', r'cloudfront\.(Distribution|CloudFrontWebDistribution)\(', lambda lang: construct(lang, "Distribution", "CloudFrontWebDistribution"))
         distros = rg(repo_path, cf_pat, glob=code_glob(language))
         caching = rg(repo_path, r'cachePolicyId|CachePolicy|defaultTtl|maxTtl', glob=code_glob(language))
         out: List[Finding] = []
@@ -150,7 +151,7 @@ class EcsTaskSizing(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        task_pat = r'new\s+ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\(' if language == "typescript" else r'ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\('
+        task_pat = pick(language, r'new\s+ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\(', r'ecs\.(FargateTaskDefinition|Ec2TaskDefinition)\(', lambda lang: construct(lang, "FargateTaskDefinition", "Ec2TaskDefinition"))
         tasks = rg(repo_path, task_pat, glob=code_glob(language))
         sizing = rg(repo_path, r'cpu\s*:\s*\d+|memory\s*:\s*["\']?\d+', glob=code_glob(language))
         out: List[Finding] = []
@@ -235,7 +236,7 @@ class AppSyncCaching(Rule):
     )
 
     def run(self, repo_path: Path, language: str = "typescript") -> List[Finding]:
-        appsync_pat = r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(' if language == "typescript" else r'appsync\.(GraphqlApi|CfnGraphQLApi)\('
+        appsync_pat = pick(language, r'new\s+appsync\.(GraphqlApi|CfnGraphQLApi)\(', r'appsync\.(GraphqlApi|CfnGraphQLApi)\(', lambda lang: construct(lang, "GraphqlApi", "CfnGraphQLApi"))
         apis = rg(repo_path, appsync_pat, glob=code_glob(language))
         caching = rg(repo_path, r'cachingConfig|apiCachingBehavior', glob=code_glob(language))
         out: List[Finding] = []
