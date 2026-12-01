@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import NoReturn, cast
 
@@ -19,6 +20,8 @@ from aws_arch_agent.baseline import (
     Fingerprint,
     filter_new_findings,
     is_baselined,
+    legacy_entries,
+    legacy_warning,
     load_baseline,
     merge_into_baseline,
     save_baseline,
@@ -41,6 +44,8 @@ from aws_arch_agent.report.html import render_html
 from aws_arch_agent.report.summary import _span_text, build_summary, terminal_lines
 from aws_arch_agent.report.codequality import render_codequality
 from aws_arch_agent.report.sarif import BASELINE_SUPPRESSION, render_sarif
+from aws_arch_agent.report.scan_notes import scan_notes
+from aws_arch_agent.rules.runner import failed_rule_ids
 from aws_arch_agent.tools.files import iter_files, truncation_message
 
 app = typer.Typer(
@@ -69,6 +74,21 @@ def _require_choice(value: str, allowed: tuple[str, ...], label: str) -> str:
     if token not in allowed:
         raise typer.BadParameter(f"{label} must be one of {', '.join(allowed)} (got {value!r})")
     return token
+
+
+# --fail-on-verdict: the verdicts that keep a finding in the gate. A finding with no verdict
+# always counts, so a model that did not answer never loosens the gate.
+_VERDICT_GATE = {
+    "any": {"confirm", "unsure", "false_positive"},
+    "unsure": {"confirm", "unsure"},
+    "confirm": {"confirm"},
+}
+
+
+def _verdict_gated(findings: list[Finding], mode: str) -> list[Finding]:
+    """The findings --fail-on still counts under --fail-on-verdict."""
+    keep = _VERDICT_GATE[mode]
+    return [f for f in findings if f.verdict is None or f.verdict.verdict in keep]
 
 
 def _should_fail(fail_on: str, findings: list) -> bool:
@@ -150,6 +170,58 @@ def _mark_baselined(
         state = "accepted" if is_baselined(finding, accepted) else "new"
         lines.append(f"- [{finding.id}]{_finding_location(finding)} — {state}")
     return content.rstrip() + "\n" + "\n".join(lines) + "\n"
+
+
+def _delta_findings(
+    findings: list[Finding], accepted: set[Fingerprint] | None, changed: set[str] | None,
+) -> list[Finding]:
+    """The findings this change adds: not in the baseline (when one is enforced) and in a
+    changed file (with --changed-since). Highest severity first."""
+    out = [
+        f for f in findings
+        if (accepted is None or not is_baselined(f, accepted))
+        and (changed is None or (f.file is not None and f.file in changed))
+    ]
+    return sorted(out, key=lambda f: (-SEVERITY_ORDER.index(f.severity), f.id, f.file or "", f.line or 0))
+
+
+def _add_delta(content: str, fmt: str, delta: list[Finding], what: str) -> str:
+    """Put the delta in a JSON report (``delta``) or at the top of a Markdown report."""
+    if fmt == "json":
+        data = json.loads(content)
+        data["delta"] = {
+            "scope": what,
+            "findings": [{"id": f.id, "title": f.title, "severity": f.severity, "file": f.file,
+                          "line": f.line, "evidence": f.evidence} for f in delta],
+        }
+        return json.dumps(data, indent=2)
+    lines = [f"## New: {what}", ""]
+    if not delta:
+        lines.append("- None.")
+    for finding in delta:
+        lines.append(f"- **{finding.severity}** [{finding.id}] {finding.title}{_finding_location(finding)}")
+    return "\n".join(lines) + "\n\n" + content
+
+
+def changed_files(repo_path: Path, ref: str) -> set[str]:
+    """Repo-relative paths changed between the merge base with ref and the working tree."""
+    if not ref or ref.startswith("-"):
+        raise RuntimeError(f"not a git ref: {ref!r}")
+
+    def git(*args: str) -> str:
+        # quotePath off: a non-ASCII path is printed as is, not quoted with octal escapes.
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=repo_path, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip() or f"git {' '.join(args)} failed")
+        return proc.stdout
+
+    prefix = git("rev-parse", "--show-prefix").strip()
+    base = git("merge-base", ref, "HEAD").strip()
+    # The merge base against the working tree: committed and uncommitted changes on this branch.
+    names = git("diff", "--name-only", "--diff-filter=ACMR", base, "--", ".").splitlines()
+    names += git("ls-files", "--others", "--exclude-standard", "--full-name", "--", ".").splitlines()
+    return {name[len(prefix):] if prefix and name.startswith(prefix) else name for name in names}
 
 
 def _fail(message: str) -> NoReturn:
@@ -240,6 +312,8 @@ def _run(
             lenses_ai=cfg.lenses_ai,
             rules_exclude_paths=cfg.rules_exclude_paths,
             finops=finops,
+            synth_apps=cfg.synth_apps,
+            synth_stacks=cfg.synth_stacks,
         )
     return analyze_v1(
         repo_path,
@@ -295,7 +369,32 @@ def analyze(
         "Off by default: a scan makes no AWS call. Needs boto3 and credentials",
     ),
     max_files: int = typer.Option(
-        400, "--max-files", help="Max files to scan. Rules search only these files."
+        400, "--max-files",
+        help="Max files to scan. Rules search only these files; infrastructure code is kept first.",
+    ),
+    fail_on_verdict: str = typer.Option(
+        "any", "--fail-on-verdict",
+        help="Which LLM verdicts still count for --fail-on: any (default: verdicts never change the "
+             "exit code), unsure (a likely false positive does not fail), or confirm (only confirmed "
+             "findings fail). A finding with no verdict always counts",
+    ),
+    synth_app: list[str] = typer.Option(
+        [], "--synth-app",
+        help="CDK app directory under --repo to synth in V2 (repeatable). Default: the repo root. "
+             "Config synth.apps; config synth.stacks picks stack ids",
+    ),
+    changed_since: str | None = typer.Option(
+        None, "--changed-since",
+        help="Git ref (e.g. origin/main): only findings in files changed since the merge base "
+             "count for --fail-on, and the report opens with them. Rules still read the whole repo",
+    ),
+    strict_rules: bool = typer.Option(
+        False, "--strict-rules",
+        help="Exit 1 when any rule raised during the scan (its findings are missing)",
+    ),
+    fail_on_truncation: bool = typer.Option(
+        False, "--fail-on-truncation",
+        help="Exit 1 when the repo has more files than --max-files, so part of it was not scanned",
     ),
     config: str | None = typer.Option(None, "--config", help="Path to config file (JSON or YAML)"),
     format: str = typer.Option(
@@ -379,6 +478,7 @@ def analyze(
     mode_value = _require_choice(mode, _MODES, "--mode")
     tf_plan_path = Path(tf_plan).expanduser().resolve() if tf_plan is not None else None
     iac_value = _require_choice(iac, IAC_CHOICES, "--iac")
+    verdict_gate = _require_choice(fail_on_verdict, tuple(_VERDICT_GATE), "--fail-on-verdict")
     if _passed(ctx, "format"):
         _require_choice(format, _FORMATS, "--format")
     if _passed(ctx, "fail_on"):
@@ -406,6 +506,7 @@ def analyze(
             usage_file=usage_file,
             max_monthly_cost=max_monthly_cost,
             max_cost_increase=max_cost_increase,
+            synth_apps=synth_app or None,
         )
         found_usage = usage_profile.find(repo_path, Path(cfg.usage_file) if cfg.usage_file else None)
         profile = usage_profile.load(found_usage) if found_usage is not None else None
@@ -432,6 +533,9 @@ def analyze(
     if enforce_baseline or update_baseline:
         try:
             accepted_before = load_baseline(baseline_path)
+            legacy = legacy_warning(legacy_entries(accepted_before))
+            if legacy:
+                console.print(legacy, style="yellow", markup=False, soft_wrap=True)
         except BaselineError as exc:
             _fail(str(exc))
 
@@ -445,7 +549,8 @@ def analyze(
                     source = resolve_source(repo_path, iac_value, iter_files(repo_path, max_files=max_files))
                 except IacError as exc:
                     _fail(str(exc))
-            mode_value, note = _auto_mode(source, bool(cfg.templates), cfg.no_synth, (repo_path / "cdk.json").is_file())
+            cdk_app = any((repo_path / app / "cdk.json").is_file() for app in (cfg.synth_apps or ["."]))
+            mode_value, note = _auto_mode(source, bool(cfg.templates), cfg.no_synth, cdk_app)
             if note:
                 console.print(note, style="yellow", markup=False, soft_wrap=True)
 
@@ -482,12 +587,16 @@ def analyze(
         progress(f"Source: {source}")
         
         if mode_value == "v2" and iac_value == "auto" and source != "cdk" and not cfg.templates:
-            console.print(
-                f"Detected {source}, but V2 scans CDK only and will not read these files. "
-                "Use --mode v1 to scan them, --templates for CloudFormation, or --iac terraform.",
-                style="yellow",
-                markup=False,
-            )
+            # Never run the CDK path on a repo whose IaC it cannot read: that exits 0 having
+            # scanned nothing. Terraform has a V2 path; CloudFormation needs --templates.
+            if source == "terraform":
+                iac_value = "terraform"
+                fallback = "Detected terraform: V2 scans it as with --iac terraform."
+            else:
+                mode_value = "v1"
+                fallback = (f"Detected {source}, and V2 reads CloudFormation only with --templates: "
+                            "scanning with V1 instead.")
+            console.print(fallback, style="yellow", markup=False, soft_wrap=True)
 
         console.print(Panel.fit(
             f"[bold]Analyzing[/bold] {repo_path}\nMode: {mode_value} | Source: {source} | Format: {cfg.format}",
@@ -524,8 +633,11 @@ def analyze(
             )
 
         truncated = truncation_message(ctx_report.notes)
-        if truncated:
-            console.print(truncated, style="yellow", markup=False, soft_wrap=True)
+        failed_rules = failed_rule_ids(warnings)
+        if failed_rules:
+            ctx_report.notes["rules_failed"] = failed_rules
+        for note in scan_notes(ctx_report.notes):
+            console.print(note, style="yellow", markup=False, soft_wrap=True)
         if ctx_report.notes.get("tag_policy") == "not checked":
             console.print(
                 "tags.required is checked on templates, and this scan read none "
@@ -570,16 +682,33 @@ def analyze(
                 _fail(f"Failed to write baseline {baseline_path}: {exc}")
             console.print(f"Updated baseline: [bold]{baseline_path}[/bold] ({len(merged)} entries)")
 
+        changed: set[str] | None = None
+        if changed_since:
+            try:
+                changed = changed_files(repo_path, changed_since)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                _fail(f"--changed-since {changed_since}: {exc}")
+            console.print(f"Changed since {changed_since}: {len(changed)} file(s)", markup=False)
+
         # An active inline or Metadata suppression keeps the finding out of --fail-on; an expired
         # one does not.
         findings_for_fail = suppressions.active(findings)
         if enforce_baseline:
             findings_for_fail = filter_new_findings(findings_for_fail, accepted_before or set())
+        if changed is not None:
+            findings_for_fail = [f for f in findings_for_fail if f.file is not None and f.file in changed]
+        delta_scope = " and ".join(part for part in (
+            "since the baseline" if enforce_baseline else "",
+            f"in files changed since {changed_since}" if changed is not None else "",
+        ) if part)
+        delta = _delta_findings(findings, (accepted_before or set()) if enforce_baseline else None, changed)
 
         progress("Writing report")
         markdown = "\n".join(llm_lines) + f"\n\n{report_md}"
         if enforce_baseline:
             markdown = _mark_baselined(markdown, "markdown", findings, accepted_before or set())
+        if delta_scope:
+            markdown = _add_delta(markdown, "markdown", delta, delta_scope)
         if cfg.format == "codequality":
             # GitLab shows each entry as open: leave out what a suppression or the baseline accepted.
             open_findings = suppressions.active(findings)
@@ -602,6 +731,8 @@ def analyze(
 
         if enforce_baseline and cfg.format in ("json", "sarif"):
             content = _mark_baselined(content, cfg.format, findings, accepted_before or set())
+        if delta_scope and cfg.format == "json":
+            content = _add_delta(content, "json", delta, delta_scope)
 
         out_path.write_text(content, encoding="utf-8")
         console.print(f"Wrote report to: [bold]{escape(str(out_path))}[/bold]")
@@ -620,11 +751,17 @@ def analyze(
         if warnings:
             console.print(f"[yellow]{len(warnings)} check(s) failed during analysis (see report warnings)[/yellow]")
 
-        severity_hit = _should_fail(cfg.fail_on, findings_for_fail)
+        severity_hit = _should_fail(cfg.fail_on, _verdict_gated(findings_for_fail, verdict_gate))
         if severity_hit:
             console.print(f"[red]fail-on={cfg.fail_on}: findings at or above threshold[/red]")
-        # A gate the user set (--fail-on, a budget) wins over analysis warnings.
-        if severity_hit or budget_breached:
+        strict_hit = strict_rules and bool(failed_rules)
+        if strict_hit:
+            console.print(f"[red]--strict-rules: {len(failed_rules)} rule(s) failed: {escape(', '.join(failed_rules))}[/red]")
+        truncation_hit = fail_on_truncation and bool(truncated)
+        if truncation_hit:
+            console.print("[red]--fail-on-truncation: the file walk did not cover the whole repo[/red]")
+        # A gate the user set (--fail-on, a budget, truncation, strict rules) wins over analysis warnings.
+        if severity_hit or budget_breached or truncation_hit or strict_hit:
             raise typer.Exit(code=1)
         if warnings:
             raise typer.Exit(code=2)

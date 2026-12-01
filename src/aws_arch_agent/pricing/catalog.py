@@ -41,6 +41,10 @@ Price keys:
     apigw:rest-request, apigw:http-request      API Gateway request (first paid tier)
     sqs:standard-request, sqs:fifo-request      SQS request (first paid tier)
     sns:request                                 SNS publish request (first paid tier)
+    cloudfront:us-gb-out                        CloudFront data out to the internet, United States edge
+    cloudfront:us-https-request                 CloudFront HTTPS request, United States edge
+    cognito:<lite|essentials|plus>-mau          Cognito user pool monthly active user (first paid tier)
+    cloudtrail:data-event                       CloudTrail data event recorded
 
 Tiered prices are the first paid tier.
 """
@@ -292,6 +296,29 @@ def _sns(row: Row) -> str | None:
     return "sns:request" if usage(row, "Requests-Tier1") else None
 
 
+# CloudFront prices by edge location, not Region: its rows are in the offer's global file.
+_CLOUDFRONT_USAGE = {
+    "US-DataTransfer-Out-Bytes": "cloudfront:us-gb-out",
+    "US-Requests-Tier2-HTTPS": "cloudfront:us-https-request",
+}
+COGNITO_TIERS = ("lite", "essentials", "plus")
+
+
+def _cloudfront(row: Row) -> str | None:
+    return _CLOUDFRONT_USAGE.get(row.get("usageType") or "")
+
+
+def _cognito(row: Row) -> str | None:
+    for tier in COGNITO_TIERS:
+        if usage(row, f"Cognito{tier.capitalize()}MAU"):
+            return f"cognito:{tier}-mau"
+    return None
+
+
+def _cloudtrail(row: Row) -> str | None:
+    return "cloudtrail:data-event" if usage(row, "DataEventsRecorded") else None
+
+
 # Offer code -> the matcher for its rows.
 MATCHERS: dict[str, Matcher] = {
     "AmazonEC2": _ec2, "AmazonRDS": _rds, "AWSLambda": _lambda,
@@ -301,7 +328,11 @@ MATCHERS: dict[str, Matcher] = {
     "AmazonES": _opensearch, "AmazonRedshift": _redshift, "awskms": _kms,
     "AWSSecretsManager": _secrets, "AmazonKinesis": _kinesis,
     "AmazonApiGateway": _apigateway, "AWSQueueService": _sqs, "AmazonSNS": _sns,
+    "AmazonCloudFront": _cloudfront, "AmazonCognito": _cognito, "AWSCloudTrail": _cloudtrail,
 }
+# Offers priced the same everywhere, whose rows carry no Region: read from the global file,
+# and queried with no regionCode filter.
+GLOBAL_OFFERS = frozenset({"AmazonCloudFront"})
 OFFERS = tuple(MATCHERS)
 
 
@@ -314,12 +345,10 @@ class Spec:
 
     def query(self, region: str) -> dict[str, Any]:
         """Keyword arguments for pricing.get_products."""
+        where = self.filters if self.offer in GLOBAL_OFFERS else (("regionCode", region), *self.filters)
         return {
             "ServiceCode": self.offer,
-            "Filters": [
-                {"Type": "TERM_MATCH", "Field": field, "Value": value}
-                for field, value in (("regionCode", region), *self.filters)
-            ],
+            "Filters": [{"Type": "TERM_MATCH", "Field": field, "Value": value} for field, value in where],
         }
 
 
@@ -407,6 +436,13 @@ def spec(key: str) -> Spec | None:
         return Spec("AWSQueueService")
     if key == "sns:request":
         return Spec("AmazonSNS")
+    usage_type = {v: k for k, v in _CLOUDFRONT_USAGE.items()}.get(key)
+    if usage_type:
+        return Spec("AmazonCloudFront", (("usagetype", usage_type),))
+    if kind == "cognito" and rest in {f"{t}-mau" for t in COGNITO_TIERS}:
+        return Spec("AmazonCognito")
+    if key == "cloudtrail:data-event":
+        return Spec("AWSCloudTrail")
     return None
 
 

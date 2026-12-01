@@ -29,7 +29,7 @@ from aws_arch_agent.tools.paths import to_repo_relative
 TOP_N = 5
 FREE_BUDGETS = 2  # AWS Budgets: the first two in an account are free
 # What still has no cost model, named once in the report instead of a type-by-type list.
-NOT_MODELLED = "CloudFront traffic, Cognito monthly active users, CloudTrail data events"
+NOT_MODELLED = "Fargate Spot, Auto Scaling mixed instances policies, Aurora storage"
 
 # Types that are free in themselves (configuration, permissions, wiring). They are not
 # listed as "not priced". Anything else that cannot be priced is listed.

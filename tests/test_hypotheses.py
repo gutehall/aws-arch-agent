@@ -826,7 +826,7 @@ def test_v2_templates_path_keeps_a_template_the_theme_hid_out_of_the_prompt(
     assert "File: infra/quiet.yaml" in prompt
 
 
-def _fake_synth(repo_path: Path, language: str = "typescript") -> tuple[int, str, str]:
+def _fake_synth(repo_path: Path, language: str = "typescript", **_k: object) -> tuple[int, str, str]:
     (repo_path / "cdk.out").mkdir(exist_ok=True)
     (repo_path / "cdk.out" / "Stack.template.json").write_text(SYNTH_TEMPLATE, encoding="utf-8")
     return 0, "", ""

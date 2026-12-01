@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from aws_arch_agent.pricing import catalog
-from aws_arch_agent.pricing.build import OFFER_URL, PriceBuildError, prices_from_rows, read_offer
+from aws_arch_agent.pricing.build import GLOBAL_OFFER_URL, OFFER_URL, PriceBuildError, prices_from_rows, read_offer
 from aws_arch_agent.pricing.cache import Entry, PriceCache, iso
 
 SOURCES = ("auto", "api", "bulk", "off")
@@ -210,7 +210,8 @@ class BulkPricingProvider:
 
     def fetch_offer(self, offer: str, region: str) -> tuple[str | None, dict[str, list]]:
         """(publication date, key -> [usd, unit]) for the offer's file in the region."""
-        lines = iter(self._open(OFFER_URL.format(offer=offer, region=region)))
+        url = GLOBAL_OFFER_URL if offer in catalog.GLOBAL_OFFERS else OFFER_URL
+        lines = iter(self._open(url.format(offer=offer, region=region)))
         try:
             first = next(lines, None)
             if first is None:

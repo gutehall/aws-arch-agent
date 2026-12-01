@@ -13,9 +13,11 @@ from typing import Iterable, Iterator
 
 from aws_arch_agent.pricing.catalog import MATCHERS, OFFERS, Row
 
-__all__ = ["OFFERS", "OFFER_URL", "PriceBuildError", "build_region", "prices_from_rows", "read_offer"]
+__all__ = ["GLOBAL_OFFER_URL", "OFFERS", "OFFER_URL", "PriceBuildError", "build_region", "prices_from_rows", "read_offer"]
 
 OFFER_URL = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/{offer}/current/{region}/index.csv"
+# The whole offer, for catalog.GLOBAL_OFFERS (no per-Region file holds their prices).
+GLOBAL_OFFER_URL = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/{offer}/current/index.csv"
 
 # AWS spells some units two ways; prices use one spelling.
 _UNITS = {"GB-month": "GB-Mo", "GB-Month": "GB-Mo", "Request": "Requests", "Hours": "Hrs"}

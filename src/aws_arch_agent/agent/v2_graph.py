@@ -13,11 +13,10 @@ from aws_arch_agent.agent.hypotheses import find_hypotheses
 from aws_arch_agent.agent.verdicts import (
     VerdictCache,
     apply_verdicts,
-    batch_size,
-    judge_batch,
-    make_batches,
+    judge_batches,
 )
 from aws_arch_agent.agent.v1 import (
+    ORG_RULE_IDS,
     _collect_findings,
     _filter_rules,
     _languages_to_scan,
@@ -27,9 +26,9 @@ from aws_arch_agent.agent.v1 import (
     resolve_source,
 )
 from aws_arch_agent.progress import report
-from aws_arch_agent.tools.files import truncation_notes, walk_files
+from aws_arch_agent.tools.files import resolves_inside, truncation_notes, walk_files
 from aws_arch_agent.tools.llm import NO_LLM, LLMClient, LLMResult, activity, aggregate_results
-from aws_arch_agent.rules.fix_snippets import attach_fixes
+from aws_arch_agent.rules.fix_snippets import attach_cdk_fixes, attach_fixes
 from aws_arch_agent.rules.registry import ALL_RULES
 from aws_arch_agent.rules.repo_practices import AI_REPO_RULES
 from aws_arch_agent.rules.runner import filter_by_severity, run_all_rules
@@ -41,13 +40,11 @@ from aws_arch_agent.tools.cdk_synth import (
     list_cf_templates,
     list_templates_from_path,
     run_cdk_synth,
-    summarize_templates,
     summarize_templates_from_paths,
 )
 from aws_arch_agent.tools.rg import limit_to_files
 from aws_arch_agent.rules.cf_template import (
     drop_static_covered_by_cf,
-    run_cf_rules,
     run_cf_rules_from_paths,
 )
 
@@ -93,6 +90,11 @@ class State(TypedDict, total=False):
     group_by: str
     rag: object
     synth_ok: bool
+    # Templates the CF-* checks ran on. Apart from synth_ok: a synth can succeed and the
+    # template checks still fail, and --templates reads templates with no synth.
+    templates_scanned: int
+    synth_apps: List[str]  # CDK app dirs under the repo (synth.apps); empty: the repo root
+    synth_stacks: List[str]  # stack ids passed to cdk synth (synth.stacks); empty: all
     synth_stdout: str
     synth_stderr: str
     synth_summary: str
@@ -170,20 +172,18 @@ def _summarize_role(
     repo_path: Path,
     use_llm: bool = True,
     rag_block: str = "",
-) -> tuple[str, LLMResult | None, dict[str, Verdict]]:
-    """Return the pillar notes, the LLM result (None when none was asked) and its verdicts."""
+) -> tuple[str, list[LLMResult], dict[str, Verdict]]:
+    """Return the pillar notes, the LLM results (none when none was asked) and the verdicts."""
     categories = PILLAR_CATEGORIES.get(role, [role])
     rel = [f for f in findings if f.category.lower() in [c.lower() for c in categories]]
     if not rel:
-        return f"## {role}\n\nNo findings in this pillar.\n", None, {}
+        return f"## {role}\n\nNo findings in this pillar.\n", [], {}
     snippet = "\n".join([f"- [{x.id}] {x.title}: {x.recommendation}" for x in rel[:12]])
     if not use_llm:
         notes = f"## {role}\n(skipped LLM)\n\n{snippet}\n\nSynth summary: {synth_summary[:500]}"
-        return notes, None, {}
-    verdicts, result = judge_batch(
-        llm, make_batches(rel, batch_size(llm))[0], repo_path, reference=rag_block, cache=_pillar_cache
-    )
-    return f"## {role}\n\n{snippet}\n", result, verdicts
+        return notes, [], {}
+    verdicts, results = judge_batches(llm, rel, repo_path, reference=rag_block, cache=_pillar_cache)
+    return f"## {role}\n\n{snippet}\n", results, verdicts
 
 
 def _parts_under(path: Path, root: Path) -> tuple[str, ...]:
@@ -270,7 +270,8 @@ def node_collect(state: State) -> State:
     with limit_to_files(repo_path, files):
         findings, warnings = run_all_rules(repo_path, rules, _languages_to_scan(language))
     findings = account.apply(
-        findings, ctx.notes, state.get("rules_include"), state.get("rules_exclude"), bool(state.get("rules_org")))
+        findings, ctx.notes, state.get("rules_include"), state.get("rules_exclude"), bool(state.get("rules_org")),
+        ORG_RULE_IDS)
     unfiltered = findings
     findings = _shown(findings, state)
 
@@ -342,6 +343,8 @@ def node_synth(state: State) -> State:
             # --templates points at templates the user edits; synth output (cdk.out) keeps CDK hints.
             if not any("cdk.out" in _parts_under(p, repo_path) for p in template_paths):
                 attach_fixes(cf_findings, "cloudformation")
+            else:
+                attach_cdk_fixes(cf_findings, ctx.language if ctx else "unknown")
             out_findings.extend(cf_findings)
             unfiltered = drop_static_covered_by_cf(out_findings)
             out_findings = _shown(unfiltered, state)
@@ -351,7 +354,8 @@ def node_synth(state: State) -> State:
             _note(warnings, f"CF template rules failed: {exc}")
         warnings.extend(cf_warnings)
         return {
-            "synth_ok": not cf_failed,
+            "synth_ok": True,
+            "templates_scanned": 0 if cf_failed else len(template_paths),
             "synth_stdout": "",
             "synth_stderr": "",
             "synth_summary": synth_summary,
@@ -372,64 +376,63 @@ def node_synth(state: State) -> State:
         }
 
     language = ctx.language if ctx else "typescript"
-    report("Running cdk synth")
-    try:
-        rc, out, err = run_cdk_synth(repo_path, language=language)
-    except subprocess.TimeoutExpired as exc:
-        message = f"CDK synth timed out after {exc.timeout}s"
+    apps = state.get("synth_apps") or ["."]
+    stacks = state.get("synth_stacks") or None
+    templates: list[Path] = []
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    failures: list[str] = []
+    for app in apps:
+        # Each app runs its own `cdk synth` into its own cdk.out. A failed app is a warning; the
+        # other apps' templates are still checked.
+        label = "" if len(apps) == 1 else f"{app}: "
+        app_dir = (repo_path / app).resolve()
+        if not resolves_inside(app_dir, repo_path.resolve()) or not app_dir.is_dir():
+            failures.append(f"{label}synth app {app} is not a directory under the repo")
+            continue
+        report(f"Running cdk synth{f' ({app})' if len(apps) > 1 else ''}")
+        try:
+            rc, out, err = run_cdk_synth(app_dir, language=language, stacks=stacks)
+        except subprocess.TimeoutExpired as exc:
+            failures.append(f"{label}CDK synth timed out after {exc.timeout}s")
+            continue
+        except Exception as exc:
+            failures.append(f"{label}CDK synth failed: {exc}")
+            continue
+        stdout_parts.append(out or "")
+        stderr_parts.append(err or "")
+        if rc != 0:
+            detail = (err or out or "").strip()
+            failures.append(f"{label}CDK synth exited {rc}" + (f": {detail[-500:]}" if detail else ""))
+            continue
+        found = list_cf_templates(app_dir / "cdk.out")
+        if not found:
+            failures.append(f"{label}CDK synth produced no template files.")
+        templates.extend(found)
+    for message in failures:
         _note(warnings, message)
-        return {
-            "synth_ok": False,
-            "synth_stdout": "",
-            "synth_stderr": message,
-            "synth_summary": message,
-            "rule_warnings": warnings,
-        }
-    except Exception as exc:
-        message = f"CDK synth failed: {exc}"
-        _note(warnings, message)
-        return {
-            "synth_ok": False,
-            "synth_stdout": "",
-            "synth_stderr": message,
-            "synth_summary": message,
-            "rule_warnings": warnings,
-        }
+    synth_stdout = "\n".join(stdout_parts)[-4000:]
+    synth_stderr = "\n".join(stderr_parts)[-4000:]
 
-    if rc != 0:
-        detail = (err or out or "").strip()
-        message = f"CDK synth exited {rc}"
-        if detail:
-            message = f"{message}: {detail[-500:]}"
-        _note(warnings, message)
-        return {
-            "synth_ok": False,
-            "synth_stdout": (out or "")[-4000:],
-            "synth_stderr": (err or "")[-4000:],
-            "synth_summary": message,
-            "rule_warnings": warnings,
-        }
-
-    cdk_out = repo_path / "cdk.out"
     out_findings = list(state.get("raw_findings", []))
-    if not list_cf_templates(cdk_out):
-        message = "CDK synth produced no template files."
-        _note(warnings, message)
+    if not templates:
+        message = failures[0] if len(failures) == 1 else "; ".join(failures) or "CDK synth produced no template files."
         return {
             "synth_ok": False,
-            "synth_stdout": out[-4000:],
-            "synth_stderr": err[-4000:],
+            "synth_stdout": synth_stdout,
+            "synth_stderr": synth_stderr or message,
             "synth_summary": message,
             "raw_findings": out_findings,
             "rule_warnings": warnings,
         }
 
-    synth_summary = summarize_templates(cdk_out)
+    synth_summary = summarize_templates_from_paths(templates)
     report("Checking synthesized templates")
     cf_warnings = []
     cf_failed = False
     try:
-        cf_findings = run_cf_rules(cdk_out, repo_path=repo_path, warnings=cf_warnings)
+        cf_findings = run_cf_rules_from_paths(templates, repo_path=repo_path, warnings=cf_warnings)
+        attach_cdk_fixes(cf_findings, language)
         out_findings.extend(cf_findings)
         unfiltered = drop_static_covered_by_cf(out_findings)
         out_findings = _shown(unfiltered, state)
@@ -439,9 +442,10 @@ def node_synth(state: State) -> State:
         _note(warnings, f"CF template rules failed: {exc}")
     warnings.extend(cf_warnings)
     return {
-        "synth_ok": not cf_failed,
-        "synth_stdout": out[-4000:],
-        "synth_stderr": err[-4000:],
+        "synth_ok": True,
+        "templates_scanned": 0 if cf_failed else len(templates),
+        "synth_stdout": synth_stdout,
+        "synth_stderr": synth_stderr,
         "synth_summary": synth_summary,
         "raw_findings": out_findings,
         "unfiltered_findings": unfiltered,
@@ -456,7 +460,7 @@ def _pillar_node(role: str, state_key: str):
         findings = state.get("raw_findings", [])
         synth_summary = state.get("synth_summary", "")
         rag_block = _rag_block(state, query=f"{role} AWS Well-Architected best practices")
-        result: LLMResult | None = None
+        results: list[LLMResult] = []
         verdicts: dict[str, Verdict] = {}
         if llm_mode == "compact":
             categories = PILLAR_CATEGORIES.get(role, [role])
@@ -469,7 +473,7 @@ def _pillar_node(role: str, state_key: str):
             # The pillars run in parallel but their calls take turns, so the line is printed
             # when this pillar's call starts, not when the node does.
             with activity(f"Reviewing {role}"):
-                notes, result, verdicts = _summarize_role(
+                notes, results, verdicts = _summarize_role(
                     role,
                     findings,
                     synth_summary,
@@ -480,8 +484,8 @@ def _pillar_node(role: str, state_key: str):
                 )
         out: State = {}
         out[state_key] = notes  # type: ignore[literal-required]
-        if result is not None:
-            out["llm_results"] = [result]
+        if results:
+            out["llm_results"] = results
         if verdicts:
             out["verdicts"] = verdicts
         return out
@@ -520,13 +524,10 @@ def node_merge(state: State) -> State:
         out: State = {"merged_notes": _joined_notes(state)}
         if llm_mode == "compact" and findings:
             llm = LLMClient()
-            verdicts, result = judge_batch(
-                llm,
-                make_batches(findings, batch_size(llm))[0],
-                Path(state["repo_path"]),
-                reference=_rag_block(state),
+            verdicts, results = judge_batches(
+                llm, findings, Path(state["repo_path"]), reference=_rag_block(state)
             )
-            out["llm_results"] = [result]
+            out["llm_results"] = results
             out["verdicts"] = verdicts
         return out
 
@@ -589,13 +590,20 @@ def node_report(state: State) -> State:
     if wanted:
         findings = themes.select(findings, wanted)
         ctx.notes["themes"] = list(wanted)
-    # The CDK source rules always run; the template checks only when synth or --templates did.
+    # The CDK source rules always run; the template checks only when they read a template
+    # (from synth or --templates) or the Terraform HCL.
+    templates_checked = state.get("iac") == "terraform" or bool(state.get("templates_scanned"))
+    if state.get("iac") != "terraform":
+        ctx.notes["templates_scanned"] = state.get("templates_scanned") or 0
+    static_only = None if templates_checked else static_only_message(state.get("synth_summary", ""))
+    if static_only:
+        ctx.notes["static_only"] = static_only
     ctx.ai_lenses = ai_gate.active()
     ctx.rules_run = well_architected.rules_run(
         active_titles(state.get("rules_include"), state.get("rules_exclude"),
                       bool(state.get("rules_org"))),
         cdk=state.get("iac") != "terraform",
-        templates=bool(state.get("synth_ok")),
+        templates=templates_checked,
         theme_filter=wanted,
         severity_threshold=state.get("severity_threshold"),
         usage_stated=usage_signals.stated(Path(state["repo_path"])),
@@ -619,10 +627,11 @@ def node_report(state: State) -> State:
     else:
         synth_status = "success" if state.get("synth_ok") else "failed/skip"
         synth_status = f"CDK synth: {synth_status}"
+    static_block = f"\n> **Warning:** {static_only}\n" if static_only else ""
     final = f"""# AWS Architecture Review Report (V2 Multi-Agent)
 
 **{synth_status}**
-
+{static_block}
 {state.get("merged_notes","")}
 
 ---
@@ -635,6 +644,15 @@ def node_report(state: State) -> State:
 """
     # ctx carries the cost section
     return {"final_report": final, "ctx": ctx, "raw_findings": findings, "rule_warnings": warnings}
+
+
+def static_only_message(reason: str) -> str:
+    """The warning for a V2 run whose template checks read no template."""
+    why = reason.strip().rstrip(".") or "no template was read"
+    return (
+        f"Static analysis only ({why}). No template check ran, so the findings come from "
+        "matching CDK source text and may not match the synthesised stack."
+    )
 
 
 def build_graph():
@@ -703,6 +721,8 @@ def analyze_v2(
     lenses_ai: bool | None = None,
     rules_exclude_paths: dict[str, List[str]] | None = None,
     finops: stack_cost.FinOps | None = None,
+    synth_apps: List[str] | None = None,
+    synth_stacks: List[str] | None = None,
 ) -> tuple[str, RepoContext, List[Finding], List[str]]:
     """Run V2 graph; return (final_report_md, ctx, findings, warnings)."""
     filter_by_severity([], severity_threshold)  # an unknown threshold fails before the scan
@@ -728,6 +748,8 @@ def analyze_v2(
         "price_region": price_region,
         "theme_filter": theme_filter,
         "group_by": group_by,
+        "synth_apps": list(synth_apps or []),
+        "synth_stacks": list(synth_stacks or []),
     }
     with (
         regions.use_regions(price_region),

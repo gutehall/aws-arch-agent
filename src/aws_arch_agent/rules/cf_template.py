@@ -73,8 +73,6 @@ CF_COVERS_STATIC: dict[str, tuple[str, ...]] = {
     "CF-ATH-001": ("SEC-042",),
     "CF-GLUE-001": ("SEC-043",),
     "CF-GLUE-002": ("OPS-015",),
-    # Reports only a literal job-bookmark-disable. A scan with none of those keeps OPS-019.
-    "CF-GLUE-003": ("OPS-019",),
     "CF-S3-001": ("SEC-005",),
     "CF-S3-002": ("SEC-006",),
     "CF-VPC-001": ("SEC-022",),
@@ -89,7 +87,8 @@ CF_COVERS_STATIC: dict[str, tuple[str, ...]] = {
     "CF-CF-005": ("OPS-007",),
     "CF-CF-006": ("COST-011",),
     "CF-CF-007": ("SUST-006",),
-    # Reports only the managed CachingDisabled policy on a static path, as the rule's narrow form.
+    # Reports only the managed CachingDisabled policy on a static path. The two never both
+    # fire: PERF-006 needs source with no cache policy or TTL, and CachingDisabled is one.
     "CF-CF-013": ("PERF-006",),
     "CF-WAF-001": ("SEC-024",),
     "CF-EFS-001": ("SEC-037",),
@@ -171,7 +170,8 @@ CF_COVERS_STATIC: dict[str, tuple[str, ...]] = {
     "CF-APIGW-008": ("PERF-004",),
     "CF-APIGW-V2-002": ("OPS-003",),
     "CF-LAM-002": ("OPS-003",),
-    # Reports every function without a DLQ, a superset of REL-003 (no DLQ and no onFailure).
+    # Reports every function without a DLQ. REL-003 fires only when no function in the source
+    # has a DLQ or an onFailure destination, so then every function gets CF-LAM-001: a superset.
     "CF-LAM-001": ("REL-003",),
     "CF-LAM-004": ("SEC-057",),
     "CF-LAM-005": ("SEC-017", "BP-002"),
@@ -230,7 +230,9 @@ CF_PARTLY_COVERS_STATIC: dict[str, tuple[tuple[str, ...], str]] = {
     "CF-CT-001": (("OPS-001",), "checks an existing trail; OPS-001 reports no trail at all"),
     "CF-CT-002": (("OPS-001",), "checks an existing trail; OPS-001 reports no trail at all"),
     "CF-CT-003": (("OPS-001",), "checks an existing trail; OPS-001 reports no trail at all"),
-    # Not a gap: tag_policy.REPLACED_STATIC_RULES drops BP-001 once the policy ran.
+    "CF-GLUE-003": (("OPS-019",), "reports a literal job-bookmark-disable; OPS-019 also covers a "
+                    "job with the option unset, which another job's disable would hide"),
+        # Not a gap: tag_policy.REPLACED_STATIC_RULES drops BP-001 once the policy ran.
     "CF-TAG-001": (("BP-001",), "replaced through tag_policy.REPLACED_STATIC_RULES"),
 }
 

@@ -45,7 +45,8 @@ def _cdk(tmp_path: Path, rule_id: str, source: str) -> list:
 
 def test_no_cdk_rule_is_left_partial() -> None:
     partial = {r for rules, _why in CF_PARTLY_COVERS_STATIC.values() for r in rules}
-    assert partial <= {"OPS-001", "BP-001"}  # the trail and tag policy entries, explained in the map
+    # The trail, tag policy and Glue bookmark entries, explained in the map.
+    assert partial <= {"OPS-001", "BP-001", "OPS-019"}
 
 
 # --- SEC-055 / CF-NACL-001 ---------------------------------------------------------------------

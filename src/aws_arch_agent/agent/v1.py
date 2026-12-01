@@ -18,6 +18,7 @@ from aws_arch_agent.rules.cf_template import (
 )
 from aws_arch_agent.rules.cards import catalog_titles
 from aws_arch_agent.rules.fix_snippets import attach_fixes
+from aws_arch_agent.rules.resource_model import TF_MODULE_CALL
 from aws_arch_agent.rules.terraform_model import (
     TerraformError,
     find_modules,
@@ -33,20 +34,13 @@ from aws_arch_agent.rules import ai_gate, usage_signals, well_architected
 from aws_arch_agent import suppressions
 from aws_arch_agent.rules.tag_policy import TagPolicy, policy_checked, use_tag_policy
 from aws_arch_agent.report.markdown import render_markdown
-from aws_arch_agent.agent.verdicts import (
-    MAX_VERDICT_BATCHES,
-    apply_verdicts,
-    batch_size,
-    judge_batch,
-    make_batches,
-)
-from aws_arch_agent.models import Verdict
+from aws_arch_agent.agent.verdicts import apply_verdicts, judge_batches
 from aws_arch_agent.agent.hypotheses import find_hypotheses
 from aws_arch_agent.progress import report
 from aws_arch_agent.tools.llm import NO_LLM, LLMClient, LLMResult, aggregate_results
 from aws_arch_agent.tools.files import iter_files, read_text_safe, truncation_notes, walk_files
 from aws_arch_agent.tools.cdk_synth import list_templates_from_path
-from aws_arch_agent.tools.cfn_yaml import is_cf_template
+from aws_arch_agent.tools.cfn_yaml import SAM_TRANSFORM, is_cf_template, is_sam_template
 from aws_arch_agent.tools.paths import to_repo_relative
 from aws_arch_agent.tools.rg import limit_to_files
 
@@ -455,8 +449,13 @@ def _scan_terraform(
         seen: dict[tuple, Finding] = {}
         calls_of: dict[tuple, list[str]] = {}
         module_warnings: list[str] = []
+        unresolved: set[tuple[str, str]] = set()
         for call, plan_values in runs:
             resources = resources_from_terraform(module, module_warnings, plan_values)
+            unresolved |= {
+                (res.name, prop) for res in resources if res.source_type != TF_MODULE_CALL
+                for prop in res.unresolved
+            }
             module_findings = run_resource_checks(resources, module, module_warnings)
             if is_root:
                 module_findings += environments.apply(
@@ -480,6 +479,11 @@ def _scan_terraform(
             label = "Module call" if len(unique) == 1 else "Module calls"
             seen[key].recommendation = f"{seen[key].recommendation} {label} with this finding: {names}."
         warnings.extend(module_warnings if len(runs) == 1 else dict.fromkeys(module_warnings))
+        if unresolved and notes is not None:
+            notes.setdefault("terraform_unresolved", {})[rel] = {
+                "properties": len(unresolved),
+                "resources": len({name for name, _prop in unresolved}),
+            }
     attach_fixes(findings, "terraform")
     return _filter_ids(findings, rules_include, rules_exclude), warnings
 
@@ -515,6 +519,10 @@ def _collect_findings(
             report("Looking for CloudFormation templates")
             templates = discover_templates(repo_path, files)
             ctx.notes["templates_scanned"] = len(templates)
+            sam = [to_repo_relative(str(p), repo_path) for p in templates if is_sam_template(p)]
+            if sam:
+                ctx.notes["sam_templates"] = sam
+                ctx.notes["sam_transform"] = SAM_TRANSFORM
             found, warned = _scan_templates(repo_path, templates, rules_include, rules_exclude)
             findings.extend(found)
             warnings.extend(warned)
@@ -547,7 +555,7 @@ def _collect_findings(
     if tf_plan is not None and source not in TERRAFORM_SOURCES:
         warnings.append(f"--tf-plan applies only to a Terraform scan (source is {source}); ignored")
     findings = usage_signals.drop_sized(findings)
-    findings = account.apply(findings, ctx.notes, rules_include, rules_exclude, rules_org)
+    findings = account.apply(findings, ctx.notes, rules_include, rules_exclude, rules_org, ORG_RULE_IDS)
     findings = suppressions.exclude_by_path(findings, rules_exclude_paths)
     findings = filter_by_severity(findings, severity_threshold)
     effort.annotate(findings)
@@ -640,15 +648,7 @@ def analyze_v1(
 
 def _judge(findings: list[Finding], repo_path: Path) -> LLMResult:
     """Label findings when every batch answered; the report stays rule output either way."""
-    llm = LLMClient()
-    verdicts: dict[str, Verdict] = {}
-    results: list[LLMResult] = []
-    for batch in make_batches(findings, batch_size(llm))[:MAX_VERDICT_BATCHES]:
-        judged, result = judge_batch(llm, batch, repo_path)
-        verdicts.update(judged)
-        results.append(result)
-        if result.status != "ok":
-            break
+    verdicts, results = judge_batches(LLMClient(), findings, repo_path)
     run = aggregate_results(results)
     if run.status == "ok":
         apply_verdicts(findings, verdicts)

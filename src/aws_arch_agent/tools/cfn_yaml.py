@@ -187,3 +187,22 @@ def is_cf_template(path: Path) -> bool:
         isinstance(res, dict) and isinstance(res.get("Type"), str) and res["Type"].startswith("AWS::")
         for res in resources.values()
     )
+
+
+SAM_TRANSFORM = "AWS::Serverless-2016-10-31"
+
+
+def is_sam_template(path: Path) -> bool:
+    """True for an AWS SAM template: a CloudFormation template whose Transform names the SAM
+    transform (as a string or in a list)."""
+    text = read_text_safe(path, max_bytes=TEMPLATE_MAX_BYTES)
+    if SAM_TRANSFORM not in text:
+        return False
+    try:
+        doc = parse_template_text(path, text)
+    except Exception:  # noqa: BLE001 - unreadable is not SAM
+        return False
+    transform = doc.get("Transform") if isinstance(doc, dict) else None
+    names = transform if isinstance(transform, list) else [transform]
+    return SAM_TRANSFORM in names
+

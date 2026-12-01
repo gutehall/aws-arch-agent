@@ -183,3 +183,21 @@ Resources:
     assert warnings == []
     assert not any(f.id == "CF-PERF-001" for f in findings)
     assert any(f.id == "CF-LAM-002" for f in findings)
+
+
+SAM_FIXTURE = Path(__file__).parent / "fixtures" / "sam" / "template.yaml.fixture"
+
+
+def test_a_sam_app_is_detected_and_its_plain_resources_are_checked(tmp_path: Path) -> None:
+    (tmp_path / "template.yaml").write_text(SAM_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    report, ctx, findings, _warnings = analyze_v1(tmp_path, use_llm=False)
+    assert ctx.source == "cloudformation"
+    assert ctx.notes["sam_templates"] == ["template.yaml"]
+    assert any(f.id.startswith("CF-S3-") and f.file == "template.yaml" for f in findings)
+    assert "AWS SAM: 1 template(s) with the AWS::Serverless-2016-10-31 transform" in report
+
+
+def test_a_plain_template_is_not_sam(tmp_path: Path) -> None:
+    (tmp_path / "t.yaml").write_text(BUCKET_YAML, encoding="utf-8")
+    _report, ctx, _findings, _warnings = analyze_v1(tmp_path, use_llm=False)
+    assert "sam_templates" not in ctx.notes

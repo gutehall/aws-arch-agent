@@ -5318,3 +5318,62 @@ def attach_fixes(findings: list[Finding], language: FixLanguage) -> list[Finding
             finding.suggested_code = Template(snippet).substitute(names)
         finding.recommendation = strip_cdk_hint(finding.recommendation)
     return findings
+
+
+# CDK fixes for findings on `cdk synth` output: the first set, rules whose control maps to one
+# L2 construct prop. $name is the synthesised logical id, so the snippet names the construct
+# by that id and shows only the prop to add.
+CdkLanguage = Literal["typescript", "python"]
+_CDK_FIRST_SET: dict[str, tuple[str, str, str, str]] = {
+    # id: (TS construct, TS props, Python construct, Python kwargs)
+    "CF-S3-001": ("s3.Bucket", "blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL",
+                  "s3.Bucket", "block_public_access=s3.BlockPublicAccess.BLOCK_ALL"),
+    "CF-S3-002": ("s3.Bucket", "encryption: s3.BucketEncryption.S3_MANAGED",
+                  "s3.Bucket", "encryption=s3.BucketEncryption.S3_MANAGED"),
+    "CF-S3-003": ("s3.Bucket", "versioned: true", "s3.Bucket", "versioned=True"),
+    "CF-S3-005": ("s3.Bucket", "enforceSSL: true", "s3.Bucket", "enforce_ssl=True"),
+    "CF-RDS-001": ("rds.DatabaseInstance", "storageEncrypted: true",
+                   "rds.DatabaseInstance", "storage_encrypted=True"),
+    "CF-RDS-001:AWS::RDS::DBCluster": ("rds.DatabaseCluster", "storageEncrypted: true",
+                                       "rds.DatabaseCluster", "storage_encrypted=True"),
+    "CF-RDS-004:AWS::RDS::DBInstance": ("rds.DatabaseInstance", "publiclyAccessible: false",
+                                        "rds.DatabaseInstance", "publicly_accessible=False"),
+    "CF-RDS-005": ("rds.DatabaseInstance", "deletionProtection: true",
+                   "rds.DatabaseInstance", "deletion_protection=True"),
+    "CF-RDS-005:AWS::RDS::DBCluster": ("rds.DatabaseCluster", "deletionProtection: true",
+                                       "rds.DatabaseCluster", "deletion_protection=True"),
+    "CF-DDB-001": (
+        "dynamodb.Table", "pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true }",
+        "dynamodb.Table", "point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(\n"
+                          "        point_in_time_recovery_enabled=True\n    )"),
+    "CF-SQS-001": ("sqs.Queue", "encryption: sqs.QueueEncryption.SQS_MANAGED",
+                   "sqs.Queue", "encryption=sqs.QueueEncryption.SQS_MANAGED"),
+    "CF-EBS-001": ("ec2.Volume", "encrypted: true", "ec2.Volume", "encrypted=True"),
+}
+CDK_FIX_IDS = frozenset(key.split(":", 1)[0] for key in _CDK_FIRST_SET)
+
+
+def _cdk_snippet(entry: tuple[str, str, str, str], language: CdkLanguage, name: str) -> str:
+    ts_construct, ts_props, py_construct, py_kwargs = entry
+    if language == "python":
+        return (f"# On the construct that synthesises {name}; keep its other arguments.\n"
+                f"{py_construct}(self, \"...\",\n    {py_kwargs},\n)")
+    return (f"// On the construct that synthesises {name}; keep its other props.\n"
+            f"new {ts_construct}(this, '...', {{\n  {ts_props},\n}});")
+
+
+def attach_cdk_fixes(findings: list[Finding], language: str) -> list[Finding]:
+    """Set suggested_code in the CDK app's language on findings from `cdk synth` output.
+
+    Only the CDK_FIX_IDS first set, and only for TypeScript or Python. The recommendation
+    keeps its CDK hint. Mutates and returns."""
+    if language not in ("typescript", "python"):
+        return findings
+    for finding in findings:
+        if finding.suggested_code or finding.id not in CDK_FIX_IDS:
+            continue
+        names = _names(finding)
+        entry = _CDK_FIRST_SET.get(f"{finding.id}:{names['type']}") or _CDK_FIRST_SET.get(finding.id)
+        if entry is not None:
+            finding.suggested_code = _cdk_snippet(entry, language, names["name"])  # type: ignore[arg-type]
+    return findings

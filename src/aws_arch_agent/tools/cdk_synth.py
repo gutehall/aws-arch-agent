@@ -34,6 +34,7 @@ def run_cdk_synth(
     app: str | None = None,
     language: str = "typescript",
     timeout_s: int = 180,
+    stacks: List[str] | None = None,
 ) -> tuple[int, str, str]:
     """Run cdk synth in the repo. For Python CDK, uses --app 'python app.py' when needed.
 
@@ -50,6 +51,9 @@ def run_cdk_synth(
         python_app = _detect_python_app(repo_path)
         if python_app:
             cmd += ["--app", python_app]
+    if stacks:
+        # Stack ids are positional; "--" keeps one that starts with "-" from reading as a flag.
+        cmd += ["--", *stacks]
     try:
         p = subprocess.run(
             cmd,

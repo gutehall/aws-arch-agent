@@ -274,9 +274,6 @@ PAIRS: list[tuple[str, str, dict, str]] = [
      "new glue.CfnJob(this, 'J', { command: { name: 'glueetl' }, role: role.roleArn });"),
     ("CF-GLUE-002", "OPS-015", {"Type": "AWS::Glue::Job", "Properties": {"Command": {"Name": "glueetl"}}},
      "new glue.CfnJob(this, 'J', { command: { name: 'glueetl' }, role: role.roleArn });"),
-    ("CF-GLUE-003", "OPS-019", {"Type": "AWS::Glue::Job", "Properties": {
-        "Command": {"Name": "glueetl"}, "DefaultArguments": {"--job-bookmark-option": "job-bookmark-disable"}}},
-     "new glue.CfnJob(this, 'J', { command: { name: 'glueetl' }, role: role.roleArn });"),
     ("CF-COST-002", "COST-006",
      {"Type": "AWS::EC2::NatGateway", "Properties": {"SubnetId": {"Ref": "Public"}}},
      "new ec2.Vpc(this, 'Vpc', { natGateways: 1 });"),
@@ -515,3 +512,27 @@ def test_template_check_with_a_cdk_rule_title_is_accounted_for() -> None:
         if _title_words(title) == _title_words(rule.title) and not _accounted_for(cf_id, rule.id)
     ]
     assert not missing, f"same control, not in either map: {missing}"
+
+
+def test_glue_bookmark_disable_keeps_ops_019_for_jobs_with_the_option_unset(tmp_path: Path) -> None:
+    disabled = {"Type": "AWS::Glue::Job", "Properties": {
+        "Command": {"Name": "glueetl"}, "DefaultArguments": {"--job-bookmark-option": "job-bookmark-disable"}}}
+    source = "new glue.CfnJob(this, 'J', { command: { name: 'glueetl' }, role: role.roleArn });"
+    findings = _scan(tmp_path, "OPS-019", disabled, source)
+    kept = {f.id for f in drop_static_covered_by_cf(findings)}
+    assert {"CF-GLUE-003", "OPS-019"} <= kept
+
+
+def test_rel_003_is_silent_when_any_function_has_an_on_failure_destination(tmp_path: Path) -> None:
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "s.ts").write_text(
+        "new lambda.Function(this, 'F', { onFailure: new SqsDestination(q) });\n", encoding="utf-8")
+    assert RULE_BY_ID["REL-003"].run(tmp_path, "typescript") == []
+
+
+def test_perf_006_is_silent_when_the_source_sets_caching_disabled(tmp_path: Path) -> None:
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "s.ts").write_text(
+        "new cloudfront.Distribution(this, 'D', { defaultBehavior: { origin, "
+        "cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED } });\n", encoding="utf-8")
+    assert RULE_BY_ID["PERF-006"].run(tmp_path, "typescript") == []

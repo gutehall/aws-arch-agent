@@ -5,8 +5,8 @@ import re
 from typing import List, Dict
 from aws_arch_agent.models import Finding, RepoContext
 from aws_arch_agent.report.summary import _span_text, build_summary, markdown_lines
+from aws_arch_agent.report.scan_notes import scan_notes
 from aws_arch_agent.rules import lenses, well_architected
-from aws_arch_agent.tools.files import truncation_message
 
 
 def _fence(text: str) -> str:
@@ -209,9 +209,8 @@ def render_markdown(
     lines.append(f"- Source: **{ctx.source}**")
     lines.append(f"- Language: **{ctx.language}**")
     lines.append(f"- Files scanned: **{ctx.files_scanned}**")
-    truncated = truncation_message(ctx.notes)
-    if truncated:
-        lines.append(f"- Note: {truncated}")
+    for note in scan_notes(ctx.notes):
+        lines.append(f"- Note: {note}")
     prices = price_line(ctx)
     if prices:
         lines.append(f"- Prices: {prices}")

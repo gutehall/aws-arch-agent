@@ -338,6 +338,29 @@ REPORT_SCHEMA: dict = {
             "type": "array",
             "items": {"type": "string"},
         },
+        "delta": {
+            "description": "With --enforce-baseline or --changed-since: the findings this change adds.",
+            "type": "object",
+            "required": ["scope", "findings"],
+            "properties": {
+                "scope": {"type": "string"},
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "title", "severity", "file", "line", "evidence"],
+                        "properties": {
+                            "id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "severity": {"enum": ["High", "Medium", "Low"]},
+                            "file": {"type": ["string", "null"]},
+                            "line": {"type": ["integer", "null"]},
+                            "evidence": {"type": ["string", "null"]},
+                        },
+                    },
+                },
+            },
+        },
     },
 }
 

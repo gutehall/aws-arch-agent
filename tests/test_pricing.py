@@ -547,3 +547,53 @@ def test_bulk_stream_decodes_an_octet_stream_body(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(requests, "get", fake_get)
     assert list(_stream("https://example.invalid/index.csv")) == ['"FormatVersion","v1.0"\n', '"Région","€"\n']
+
+
+def test_cloudfront_cognito_and_cloudtrail_rows_match_their_keys() -> None:
+    """Rows as the AWS Price List bulk files hold them (2026-11)."""
+    from aws_arch_agent.pricing import catalog
+    from aws_arch_agent.pricing.build import prices_from_rows
+
+    def row(usage_type: str, usd: str, unit: str, start: str = "0") -> dict:
+        return {"TermType": "OnDemand", "Currency": "USD", "usageType": usage_type, "PricePerUnit": usd,
+                "Unit": unit, "StartingRange": start}
+
+    cloudfront = prices_from_rows("AmazonCloudFront", [
+        row("US-DataTransfer-Out-Bytes", "0.085", "GB"), row("US-DataTransfer-Out-Bytes", "0.08", "GB", "10240"),
+        row("EU-DataTransfer-Out-Bytes", "0.085", "GB"), row("US-Requests-Tier2-HTTPS", "0.000001", "Requests"),
+        row("US-DataTransfer-Out-OBytes", "0.02", "GB"),
+    ])
+    assert cloudfront == {"cloudfront:us-gb-out": [0.085, "GB"], "cloudfront:us-https-request": [0.000001, "Requests"]}
+    cognito = prices_from_rows("AmazonCognito", [
+        row("USE1-CognitoLiteMAU", "0.0055", "CognitoUserPoolsMAU"),
+        row("USE1-CognitoLiteMAU", "0.0046", "CognitoUserPoolsMAU", "90000"),
+        row("USE1-CognitoEssentialsMAU", "0.015", "CognitoUserPoolsMAU"),
+        row("USE1-CognitoPlusMAU", "0.02", "CognitoUserPoolsMAU"),
+        row("USE1-CognitoEssentialsMRRMAU", "0.0045", "CognitoUserPoolsMAU"),
+        row("Global-CognitoFreeTierMAU", "0", "CognitoUserPoolsMAU"),
+    ])
+    assert cognito == {"cognito:essentials-mau": [0.015, "CognitoUserPoolsMAU"],
+                       "cognito:lite-mau": [0.0055, "CognitoUserPoolsMAU"],
+                       "cognito:plus-mau": [0.02, "CognitoUserPoolsMAU"]}
+    trail = prices_from_rows("AWSCloudTrail", [row("USE1-DataEventsRecorded", "0.000001", "Events"),
+                                               row("USE1-PaidEventsRecorded", "0.00002", "Events")])
+    assert trail == {"cloudtrail:data-event": [0.000001, "Events"]}
+    # CloudFront rows carry no Region: no regionCode filter, and the bulk read takes the global file.
+    query = catalog.spec("cloudfront:us-gb-out").query("eu-west-1")  # type: ignore[union-attr]
+    assert {f["Field"] for f in query["Filters"]} == {"usagetype"}
+    assert "AmazonCloudFront" in catalog.GLOBAL_OFFERS
+
+
+def test_bulk_reads_the_global_file_for_cloudfront() -> None:
+    from aws_arch_agent.pricing.providers import BulkPricingProvider
+
+    urls: list[str] = []
+
+    def opener(url: str):
+        urls.append(url)
+        return []
+
+    BulkPricingProvider(opener).fetch_offer("AmazonCloudFront", "eu-west-1")
+    BulkPricingProvider(opener).fetch_offer("AWSCloudTrail", "eu-west-1")
+    assert urls[0].endswith("/AmazonCloudFront/current/index.csv")
+    assert urls[1].endswith("/AWSCloudTrail/current/eu-west-1/index.csv")

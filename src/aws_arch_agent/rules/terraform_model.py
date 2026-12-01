@@ -4049,3 +4049,33 @@ def plan_module_calls(
 
     walk(root.resolve(), "", frozenset({root.resolve()}))
     return calls, expanded
+
+
+# Stack-wide checks that are not judged when a remote module may define what they look for.
+REMOTE_MODULE_SKIPPED_RULES = (
+    "CF-ALARM-001", "CF-ALARM-003", "CF-CW-003", "CF-DASH-001", "CF-OBS-001", "CF-OBS-002", "CF-SAGE-011",
+)
+
+
+def coverage_messages(notes: dict[str, Any]) -> list[str]:
+    """Lines telling the user what a Terraform scan could not judge: arguments set from
+    var/local with no plan, and remote modules that were not read. Empty when neither."""
+    lines: list[str] = []
+    unresolved = notes.get("terraform_unresolved")
+    if isinstance(unresolved, dict) and unresolved:
+        props = sum(int(v.get("properties", 0)) for v in unresolved.values())
+        res = sum(int(v.get("resources", 0)) for v in unresolved.values())
+        where = ", ".join(sorted(unresolved)[:5]) + (f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else "")
+        lines.append(
+            f"Terraform: {props} argument(s) in {res} resource(s) depend on var/local and were not "
+            f"checked ({where}). Pass --tf-plan to check them."
+        )
+    remote = notes.get("terraform_remote_modules_skipped")
+    if isinstance(remote, list) and remote:
+        lines.append(
+            f"Terraform: {len(remote)} remote module(s) not read ({', '.join(remote[:5])}"
+            f"{' and more' if len(remote) > 5 else ''}). What they define is not checked, and "
+            f"{', '.join(REMOTE_MODULE_SKIPPED_RULES)} are not judged on stacks that call them."
+        )
+    return lines
+

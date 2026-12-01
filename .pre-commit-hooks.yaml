@@ -1,0 +1,11 @@
+# Hook for other repos: `repo: https://github.com/gutehall/aws-arch-agent` in their
+# .pre-commit-config.yaml. pre-commit installs this package into its own environment.
+- id: aws-arch-agent
+  name: aws-arch-agent
+  description: AWS Well-Architected review of CDK, CloudFormation and Terraform (rules only, no LLM)
+  entry: aws-arch-agent --repo . --no-llm --fail-on high
+  language: python
+  pass_filenames: false
+  require_serial: true
+  files: '\.(tf|tf\.json|json|ya?ml|template|ts|js|py)$'
+  stages: [pre-commit, pre-push]

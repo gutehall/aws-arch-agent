@@ -15,7 +15,7 @@ Which CDK rules have a template check, and which AWS Foundational Security Best 
 
 ## CDK rules
 
-534 rules: 141 covered, 10 account, 5 cdk-only, 378 repo.
+534 rules: 140 covered, 1 partial, 10 account, 5 cdk-only, 378 repo.
 
 | Rule | Title | Template check | Status | Note |
 | -- | -- | -- | -- | -- |
@@ -92,7 +92,7 @@ Which CDK rules have a template check, and which AWS Foundational Security Best 
 | SEC-071 | IAM user has policies attached directly | `CF-IAM-011` | `covered` |  |
 | REL-001 | RDS may miss Multi-AZ | `CF-RDS-003` | `covered` | CF-RDS-003 reads DB instances, and an Aurora cluster with one DB instance in the template. |
 | REL-002 | RDS may miss backup retention | `CF-RDS-002` | `covered` |  |
-| REL-003 | Lambda may miss DLQ / on-failure destination | `CF-LAM-001` | `covered` |  |
+| REL-003 | Lambda may miss DLQ / on-failure destination | `CF-LAM-001` | `covered` | REL-003 fires only when no function has a DLQ or onFailure destination, and then CF-LAM-001 reports every function. |
 | REL-004 | DynamoDB may miss point-in-time recovery | `CF-DDB-001` | `covered` |  |
 | REL-005 | DynamoDB may miss automated backups | `CF-DDB-005` | `covered` |  |
 | REL-006 | API Gateway throttling not configured | `CF-APIGW-005`, `CF-APIGW-V2-004` | `covered` |  |
@@ -159,7 +159,7 @@ Which CDK rules have a template check, and which AWS Foundational Security Best 
 | OPS-016 | Transit Gateway flow logs not enabled | `CF-TGW-002` | `covered` |  |
 | OPS-017 | CodePipeline notifications not configured | `CF-CP-003` | `covered` |  |
 | OPS-018 | App Runner observability not configured | `CF-APPRUNNER-001` | `covered` |  |
-| OPS-019 | Glue job bookmarks not enabled | `CF-GLUE-003` | `covered` | CF-GLUE-003 reports a literal job-bookmark-disable; a job with the option unset keeps OPS-019. |
+| OPS-019 | Glue job bookmarks not enabled | `CF-GLUE-003` | `partial` | CF-GLUE-003 reports a literal job-bookmark-disable. OPS-019 also covers a job with the option unset, so both are kept. |
 | OPS-020 | CodeBuild project logging not configured | `CF-CB-004` | `covered` |  |
 | OPS-021 | CloudWatch dashboards not configured | `CF-DASH-001` | `covered` | Stacks with more than `dashboards.min_resources` resources (default 20). Not reported in dev. |
 | OPS-023 | SSM Parameter Store throughput setting may need review |  | `repo` | Reads `get_parameter_tps` (`ssm_parameter`) from the usage file: above the default 40 TPS of GetParameter and GetParameters per account and Region, and the IaC does not turn on the higher throughput setting. The tier is CF-SSM-002's concern. Quiet when the usage file does not state it. |
@@ -169,7 +169,7 @@ Which CDK rules have a template check, and which AWS Foundational Security Best 
 | PERF-001 | Compute may not use Graviton/ARM (cost and performance) | `CF-PERF-001`, `CF-PERF-005`, `CF-PERF-006` | `covered` | CF-PERF-001 checks Lambda, CF-PERF-005 EC2 and CF-PERF-006 ECS task definitions: each kind of compute PERF-001 matches. |
 | PERF-002 | No caching layer detected (performance) | `CF-PERF-002` | `covered` | Both read APIs and Application Load Balancers, and count CloudFront, ElastiCache, an API cache or DAX as a cache. |
 | PERF-004 | API Gateway caching not enabled | `CF-APIGW-008` | `covered` |  |
-| PERF-006 | CloudFront caching strategy not optimized | `CF-CF-013` | `covered` | Narrowed: CF-CF-013 reports only the managed CachingDisabled policy on a static-looking path, because a template does not show other caching gaps. |
+| PERF-006 | CloudFront caching strategy not optimized | `CF-CF-013` | `covered` | Narrowed: CF-CF-013 reports only the managed CachingDisabled policy on a static-looking path, because a template does not show other caching gaps. The two never both fire: PERF-006 needs source with no cache policy. |
 | PERF-007 | ECS task sizing (CPU/memory) may need review | `CF-ECS-011` | `covered` |  |
 | PERF-008 | RDS instance class may be oversized | `CF-PERF-003` | `covered` | PERF-008 reads instance types in files that define an RDS database; CF-PERF-003 reads DBInstanceClass. |
 | PERF-011 | Global Accelerator not used for global traffic |  | `repo` | Reads `workload.user_regions` from the usage file: users in 2 or more Regions, a load balancer in the IaC and no Global Accelerator. Quiet when the usage file does not state it. |
@@ -251,7 +251,7 @@ Which CDK rules have a template check, and which AWS Foundational Security Best 
 | REPO-066 | Dedicated connectivity or VPN has no redundant link |  | `repo` | Fires on exactly one Direct Connect connection or virtual interface with no second one, LAG or VPN backup, and on exactly one VPN connection with one customer gateway and no Direct Connect; no hybrid link passes. |
 | REPO-067 | Traffic is not spread by a load balancer |  | `repo` | Fires on a production EC2 instance with a public IP or Elastic IP when the repo declares no load balancer, and on a target group with exactly one literal target and no Auto Scaling group or ECS service registered. |
 | REPO-068 | Edge uses an older network protocol |  | `repo` | Fires on explicit CloudFront http1.1, a CloudFront viewer minimum below TLSv1.2, a load balancer TLS policy that allows TLS 1.0 or 1.1, an API Gateway domain on TLS_1_0, or an internet-facing HTTP listener that forwards instead of redirecting; dev and staging paths are skipped. |
-| REPO-069 | No Cost and Usage Report or data export |  | `repo` | Fires when production IaC declares compute, a data store or an edge and the repo has no Cost and Usage Report or AWS Data Exports export. Org-level: off unless `rules.org`. `--live-account` reads a Cost and Usage Report or Data Exports export (`cur:DescribeReportDefinitions`, `bcm-data-exports:ListExports`): one found clears this rule; none is `ACCT-004`, unless this rule already fired. Same org gate. |
+| REPO-069 | No Cost and Usage Report or data export |  | `repo` | Fires when production IaC declares compute, a data store or an edge and the repo has no Cost and Usage Report or AWS Data Exports export. Org-level: off unless `rules.org`. `--live-account` reads a Cost and Usage Report or Data Exports export (`cur:DescribeReportDefinitions`, `bcm-data-exports:ListExports`): one found keeps this finding, marked as drift; none is `ACCT-004`, unless this rule already fired. Same org gate. |
 | REPO-070 | No cost attribution tag or cost category |  | `repo` | Fires when production IaC declares compute, a data store or an edge and no tag is keyed CostCenter, BusinessUnit, Project, Product or CostCategory (any case) and no Cost Categories rule exists; Owner, Environment and Name keys do not count. |
 | REPO-071 | No unit-cost metric for the workload |  | `repo` | When production IaC runs compute, looks for a metric named like CostPerRequest or UnitCost in a metric-name position (metric name, metric filter, metric math label or id, Powertools or embedded metric format); comments and README text do not count. |
 | REPO-072 | Costs are not allocated by workload metrics |  | `repo` | When production IaC runs compute, looks for metric math on an alarm or dashboard (or a CDK MathExpression) that reads EstimatedCharges or a unit-cost metric and at least one other metric. |
@@ -735,7 +735,7 @@ Account settings, not resources: no template holds them. `--live-account` reads 
 | EC2.7 | `ec2:GetEbsEncryptionByDefault` in the scan's Region. | `ACCT-002` |
 | IAM.7 | `iam:GetAccountPasswordPolicy`: upper and lower case, numbers and symbols required (IAM.7), at least 14 characters (IAM.15), 24 passwords remembered (IAM.16), expiry within 90 days. No policy is off. | `ACCT-003` |
 
-Not an FSBP control, read the same way: a Cost and Usage Report or a Data Exports export (`cur:DescribeReportDefinitions`, `bcm-data-exports:ListExports`, in us-east-1). Either one answers COST03-BP01; none is `ACCT-004`. A found export also clears `REPO-069`. A cost export belongs to the management account, so this read has the org gate of `REPO-069`: it runs only with `rules.org`, or when `rules.include` names `ACCT-004` or `REPO-069`.
+Not an FSBP control, read the same way: a Cost and Usage Report or a Data Exports export (`cur:DescribeReportDefinitions`, `bcm-data-exports:ListExports`, in us-east-1). Either one answers COST03-BP01; none is `ACCT-004`. A found export keeps a `REPO-069` finding, marked as drift (the account has an export the repo does not define). A cost export belongs to the management account, so this read has the org gate of `REPO-069`: it runs only with `rules.org`, or when `rules.include` names `ACCT-004` or `REPO-069`.
 
 ## Practices that stay on a repo rule
 

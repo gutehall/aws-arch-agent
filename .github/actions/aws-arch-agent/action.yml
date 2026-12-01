@@ -83,6 +83,42 @@ inputs:
     description: Append a Markdown report to the job summary (true/false). With a format other than markdown, a second rules-only run (no LLM, fail-on none) renders it. The step still exits with the scan's exit code
     required: false
     default: "false"
+  update-baseline:
+    description: Add the current findings to the baseline file (true/false); needs the baseline input. Commit the file yourself
+    required: false
+    default: "false"
+  compare-cost:
+    description: Baseline file or earlier JSON report to diff the estimated monthly cost against. Empty passes no flag
+    required: false
+    default: ""
+  max-monthly-cost:
+    description: Fail when the estimated monthly cost (USD) is above this. Empty passes no flag
+    required: false
+    default: ""
+  max-cost-increase:
+    description: Fail when the cost rises more than this against compare-cost, USD (50) or percent (10%). Empty passes no flag
+    required: false
+    default: ""
+  pricing-source:
+    description: Where prices come from (auto, api, bulk, or off). Empty passes no flag
+    required: false
+    default: ""
+  usage-file:
+    description: Usage profile YAML that prices usage-based resources. Empty passes no flag (the repo's .aws-arch-agent-usage.yaml is still read if present)
+    required: false
+    default: ""
+  rag:
+    description: Path to a RAG doc (e.g. Well-Architected markdown); V2 only. Empty passes no flag
+    required: false
+    default: ""
+  suggestions:
+    description: Write findings with suggested code to this JSON file. Empty passes no flag
+    required: false
+    default: ""
+  changed-since:
+    description: Git ref (e.g. origin/main). Only findings in files changed since the merge base count for fail-on, and the report opens with them. Check out with fetch-depth 0. Empty passes no flag
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -159,6 +195,15 @@ runs:
         CONFIG: ${{ inputs.config }}
         TEMPLATES: ${{ inputs.templates }}
         JOB_SUMMARY: ${{ inputs.job-summary }}
+        UPDATE_BASELINE: ${{ inputs.update-baseline }}
+        COMPARE_COST: ${{ inputs.compare-cost }}
+        MAX_MONTHLY_COST: ${{ inputs.max-monthly-cost }}
+        MAX_COST_INCREASE: ${{ inputs.max-cost-increase }}
+        PRICING_SOURCE: ${{ inputs.pricing-source }}
+        USAGE_FILE: ${{ inputs.usage-file }}
+        RAG: ${{ inputs.rag }}
+        SUGGESTIONS: ${{ inputs.suggestions }}
+        CHANGED_SINCE: ${{ inputs.changed-since }}
       run: |
         ARGS=(
           --repo "$REPO"
@@ -201,6 +246,33 @@ runs:
         fi
         if [ -n "$TEMPLATES" ]; then
           ARGS+=(--templates "$TEMPLATES")
+        fi
+        if [ "$UPDATE_BASELINE" = "true" ]; then
+          ARGS+=(--update-baseline)
+        fi
+        if [ -n "$COMPARE_COST" ]; then
+          ARGS+=(--compare-cost "$COMPARE_COST")
+        fi
+        if [ -n "$MAX_MONTHLY_COST" ]; then
+          ARGS+=(--max-monthly-cost "$MAX_MONTHLY_COST")
+        fi
+        if [ -n "$MAX_COST_INCREASE" ]; then
+          ARGS+=(--max-cost-increase "$MAX_COST_INCREASE")
+        fi
+        if [ -n "$PRICING_SOURCE" ]; then
+          ARGS+=(--pricing-source "$PRICING_SOURCE")
+        fi
+        if [ -n "$USAGE_FILE" ]; then
+          ARGS+=(--usage-file "$USAGE_FILE")
+        fi
+        if [ -n "$RAG" ]; then
+          ARGS+=(--rag "$RAG")
+        fi
+        if [ -n "$SUGGESTIONS" ]; then
+          ARGS+=(--suggestions "$SUGGESTIONS")
+        fi
+        if [ -n "$CHANGED_SINCE" ]; then
+          ARGS+=(--changed-since "$CHANGED_SINCE")
         fi
 
         # One scan. With the job summary on and another format, --summary-out writes the

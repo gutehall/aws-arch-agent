@@ -444,3 +444,20 @@ def test_fail_on_exit_1_wins_over_warning_exit_2(tmp_path: Path) -> None:
         "--tf-plan", str(tmp_path / "missing.json"), "--fail-on", "high",
     ])
     assert result.exit_code == 1, result.output
+
+
+def test_unresolved_arguments_and_remote_modules_are_reported(tmp_path: Path) -> None:
+    (tmp_path / "main.tf").write_text(
+        'variable "enable_encryption" {\n  type = bool\n}\n'
+        'resource "aws_db_instance" "db" {\n  engine = "postgres"\n'
+        '  storage_encrypted = var.enable_encryption\n}\n'
+        'module "vpc" {\n  source = "terraform-aws-modules/vpc/aws"\n}\n',
+        encoding="utf-8",
+    )
+    report, ctx, _findings, _warnings = analyze_v1(tmp_path, use_llm=False)
+    gaps = ctx.notes["terraform_unresolved"]["."]
+    assert gaps["resources"] == 1 and gaps["properties"] >= 1
+    assert "depend on var/local and were not checked (.)" in report
+    assert "Pass --tf-plan" in report
+    assert "1 remote module(s) not read (terraform-aws-modules/vpc/aws)" in report
+    assert "CF-ALARM-001" in report

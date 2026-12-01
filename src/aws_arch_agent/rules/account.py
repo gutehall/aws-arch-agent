@@ -4,19 +4,20 @@ The static scan stays the default and makes no AWS call. With the flag, a few re
 describe/list calls show whether account-level services (Security Hub, GuardDuty, Config,
 CloudTrail, Budgets, Access Analyzer, Inspector) are already on.
 A rule whose service was read becomes active even without `rules.org`. A rule whose service
-is on has its finding dropped, so the practice reads as met. A service that could not be
+is on keeps its IaC finding, marked as drift: the account has the control, the repo does not
+define it. A service that could not be
 read (no credentials, no permission) is a warning, and its rule stays off.
 
 Purchases (RDS Reserved Instances, ElastiCache reserved nodes, Savings Plans) are read after
 the scan, and only when it found the compute they cover: a template resource (observe()) or
-the CDK rule's own finding. An active purchase drops the finding; none found adds the
-finding; a purchase that could not be read is a warning, never a finding.
+the CDK rule's own finding. An active purchase drops the finding (a purchase is not IaC);
+none found adds the finding; a purchase that could not be read is a warning, never a finding.
 
 Account-level controls a template cannot show are read at the same point, for every scan:
 the FSBP controls S3.1, EC2.7 and IAM.7 and a cost export (ACCT-*, one finding per control
 that is off), and Macie (SEC-065) and Storage Lens (COST-018) under their rule ids. The
 ACCT-* ids are not CDK rules or template checks, so they count as run only when the live
-read answered them. A cost export also clears REPO-069.
+read answered them. A cost export marks REPO-069 as drift, like a service that is on.
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "Au
 
 @dataclass
 class AccountFacts:
-    """What the account read found. `checked` rules ran; `enabled` ones are cleared."""
+    """What the account read found. `checked` rules ran; `enabled` ones are on in the account
+    (a purchase finding is dropped, any other finding is marked as drift)."""
 
     account_id: str | None = None
     checked: set[str] = field(default_factory=set)
@@ -198,6 +200,7 @@ _PURCHASES: tuple[tuple[str, frozenset[str], Callable[[ClientFactory], bool], st
     ("COST-016", frozenset({"instance", "autoscaling_group", "lambda_function", "ecs_service"}), _savings_plan,
      "No active Savings Plan in the account"),
 )
+_PURCHASE_RULE_IDS = frozenset(rid for rid, _types, _call, _none in _PURCHASES)
 _PURCHASE_TYPES = frozenset().union(*(types for _r, types, _c, _e in _PURCHASES))
 
 
@@ -549,9 +552,12 @@ def apply(
     rules_include: list[str] | None = None,
     rules_exclude: list[str] | None = None,
     rules_org: bool = False,
+    org_rules: Iterable[str] = (),
 ) -> list:
-    """Read the purchases the scan's compute calls for and the account controls, then drop the
-    findings of rules whose service or purchase the account has on.
+    """Read the purchases the scan's compute calls for and the account controls. A finding whose
+    purchase the account holds is dropped, and so is one of an org rule (org_rules) that only
+    the live read turned on. Any other finding whose control the account has on is kept and
+    marked as drift.
 
     An org control (ACCT-004) has the gate of the org rules (agent/v1.py ORG_RULE_IDS): read
     only with rules.org, or when rules.include names it or a rule it clears."""
@@ -570,4 +576,24 @@ def apply(
     findings = [*findings, *_late_findings(facts, findings, wanted)]
     if notes is not None:
         notes["live_account"] = facts.notes()
-    return [f for f in findings if f.id not in facts.enabled]
+    # A purchase is not something IaC defines: one the account holds answers the finding. An
+    # org rule the live read alone turned on (no rules.org, not in rules.include) is answered
+    # too: nobody asked whether the repo defines it.
+    unasked = {r for r in org_rules if not rules_org and r not in (rules_include or ())}
+    answered = facts.enabled & (_PURCHASE_RULE_IDS | unasked)
+    kept = [f for f in findings if f.id not in answered]
+    for finding in kept:
+        if finding.id in facts.enabled:
+            _mark_drift(finding, facts.account_id)
+    return kept
+
+
+def _mark_drift(finding: Finding, account_id: str | None) -> None:
+    """The account has the control on and the IaC does not define it: keep the IaC finding,
+    and say what the live read found. The id, file and evidence stay, so the baseline key does."""
+    where = f"account {account_id}" if account_id else "the account read"
+    note = (f"Live account: this control is on in {where}, but the IaC does not define it, so it "
+            "can drift or be turned off outside review. Define it in IaC, or record which stack "
+            "or team owns it.")
+    if note not in (finding.recommendation or ""):
+        finding.recommendation = f"{note} {finding.recommendation}".strip()

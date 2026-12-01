@@ -272,3 +272,32 @@ def test_collect_searches_only_sampled_files(tmp_path: Path, monkeypatch: pytest
     )
     assert v2_warnings == []
     assert not any(finding.id == "SEC-001" for finding in v2_findings)
+
+
+def test_a_crashing_rule_is_tracked_and_fails_strict_rules(tmp_path, monkeypatch) -> None:
+    import json as _json
+
+    from typer.testing import CliRunner
+
+    from aws_arch_agent.cli import app
+    from aws_arch_agent.rules.registry import ALL_RULES
+    from aws_arch_agent.rules.runner import failed_rule_ids
+
+    rule = next(r for r in ALL_RULES if r.id == "SEC-001")
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(type(rule), "run", boom)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "s.ts").write_text("export {};", encoding="utf-8")
+    out = tmp_path / "r.sarif"
+    args = ["--repo", str(tmp_path), "--no-llm", "--format", "sarif", "--out", str(out)]
+    plain = CliRunner().invoke(app, args)
+    assert plain.exit_code == 2, plain.output  # a warning, as before
+    run = _json.loads(out.read_text(encoding="utf-8"))["runs"][0]
+    assert "SEC-001" in run["properties"]["rulesFailed"]
+    strict = CliRunner().invoke(app, [*args, "--strict-rules"])
+    assert strict.exit_code == 1, strict.output
+    assert "--strict-rules: " in strict.output
+    assert failed_rule_ids(["Rule SEC-001 failed for python: x", "other"]) == ["SEC-001"]
