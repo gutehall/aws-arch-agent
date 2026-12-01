@@ -168,11 +168,16 @@ jobs:
       - name: Install ripgrep
         shell: pwsh
         run: |
+          if (Get-Command rg -ErrorAction SilentlyContinue) {
+            rg --version
+            exit 0
+          }
           $version = "15.2.0"
           $zip = Join-Path $env:RUNNER_TEMP "ripgrep.zip"
           $dest = Join-Path $env:RUNNER_TEMP "ripgrep"
           $url = "https://github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-x86_64-pc-windows-msvc.zip"
-          curl.exe -fsSL -o $zip $url
+          # GitHub release downloads sometimes fail with a transient error: retry them.
+          curl.exe -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o $zip $url
           if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
           Expand-Archive $zip -DestinationPath $dest
           $rg = Get-ChildItem -Path $dest -Filter rg.exe -Recurse | Select-Object -First 1
