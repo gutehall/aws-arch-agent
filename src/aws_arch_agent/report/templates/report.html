@@ -74,6 +74,25 @@
   .count.cost-kpi.over .n { color: var(--high); }
   .cost table { border-collapse: collapse; width: 100%; margin: 8px 0 16px; font-size: 14px; }
   .cost th, .cost td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; }
+  .top-resources { list-style: none; margin: 8px 0 16px; padding: 0; counter-reset: res; display: grid; gap: 8px; }
+  .top-resources > li {
+    counter-increment: res;
+    display: grid;
+    grid-template-columns: 1.5em minmax(0, 1fr) auto;
+    grid-template-areas: "rank name cost" "rank meta meta" "rank basis basis";
+    column-gap: 10px; row-gap: 2px; align-items: baseline;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel);
+  }
+  .top-resources > li::before {
+    content: counter(res); grid-area: rank; color: var(--muted); font-weight: 600;
+    font-variant-numeric: tabular-nums; align-self: start;
+  }
+  .res-name { grid-area: name; min-width: 0; font-size: 14px; overflow-wrap: break-word; }
+  .res-cost { grid-area: cost; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; justify-self: end; }
+  .res-cost small { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 2px; }
+  .res-meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+  .res-meta code { font-size: 12px; color: var(--fg); }
+  .res-basis { grid-area: basis; margin: 2px 0 0; color: var(--muted); font-size: 13px; }
   .budget { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel); }
   .budget.pass { border-color: var(--low); } .budget.fail { border-color: var(--high); color: var(--high); font-weight: 600; }
   .tag.usage { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--warn); color: var(--warn); }
@@ -172,7 +191,15 @@
   .chip.effort-low { color: var(--met); border-color: var(--met); }
   .chip.effort-high { color: var(--high); border-color: var(--high); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  @media (max-width: 560px) { .bar-row { grid-template-columns: 1fr auto; } .bar-row .track { grid-column: 1 / -1; grid-row: 2; } }
+  @media (max-width: 560px) {
+    .bar-row { grid-template-columns: 1fr auto; }
+    .bar-row .track { grid-column: 1 / -1; grid-row: 2; }
+    .top-resources > li {
+      grid-template-columns: 1.5em minmax(0, 1fr);
+      grid-template-areas: "rank name" "rank cost" "rank meta" "rank basis";
+    }
+    .res-cost { justify-self: start; }
+  }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -392,9 +419,18 @@
     </table>
     {% if cost.top_resources %}
     <h3>Top resources by estimated cost</h3>
-    <ol>
+    <ol class="top-resources">
       {% for r in cost.top_resources %}
-      <li><code>{{ r.name }}</code> ({{ r.type }}) in <code>{{ r.file }}</code>{% if r.line %} (line {{ r.line }}){% endif %}: ${{ "{:,.2f}".format(r.monthly_usd) }}/month{% if r.illustrated %} <span class="tag usage">assumed</span>{% elif r.usage_assumed %} <span class="tag usage">usage assumed</span>{% endif %}. {{ r.basis }}</li>
+      <li>
+        <code class="res-name">{{ r.name }}</code>
+        <span class="res-cost">${{ "{:,.2f}".format(r.monthly_usd) }}<small>/month</small></span>
+        <div class="res-meta">
+          <span>{{ r.type }}</span>
+          <code>{{ r.file }}{% if r.line %}:{{ r.line }}{% endif %}</code>
+          {% if r.illustrated %}<span class="tag usage">assumed</span>{% elif r.usage_assumed %}<span class="tag usage">usage assumed</span>{% endif %}
+        </div>
+        <p class="res-basis">{{ r.basis }}</p>
+      </li>
       {% endfor %}
     </ol>
     {% endif %}

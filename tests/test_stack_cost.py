@@ -448,6 +448,8 @@ def test_html_has_a_cost_tab_and_kpi_card() -> None:
     assert '<section id="cost" class="cost" aria-label="Estimated monthly cost" hidden>' in page
     assert 'class="count cost-kpi over"' in page and "budget FAILED" in page
     assert 'class="budget fail"' in page and '<span class="tag usage">usage assumed</span>' in page
+    assert 'class="top-resources"' in page and 'class="res-cost">$45.00' in page
+    assert 'class="res-basis">Usage assumed.</p>' in page
     assert "<td>changed</td>" in page and "+45.00" in page
     assert "<script src" not in page and "<link" not in page  # still self-contained
 
