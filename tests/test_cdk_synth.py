@@ -194,3 +194,49 @@ def test_synth_uses_resolved_npx_and_utf8(tmp_path: Path, monkeypatch: pytest.Mo
     assert seen["cmd"][:3] == [r"C:\node\npx.cmd", "cdk", "synth"]  # type: ignore[index]
     assert seen["encoding"] == "utf-8"
     assert seen["errors"] == "replace"
+
+
+# CDK apps in other languages: V2 synth runs the app command from cdk.json, so the template
+# checks apply whatever the language. Each needs its toolchain and the CDK CLI on PATH; the
+# CI job sets REQUIRE_CDK_LANGUAGES=1 so a missing tool fails instead of skipping.
+_LANGUAGE_FIXTURES = {"java": "mvn", "go": "go", "csharp": "dotnet"}
+
+
+@pytest.mark.parametrize("language", sorted(_LANGUAGE_FIXTURES))
+def test_v2_synthesises_a_cdk_app_in_each_language(language: str) -> None:
+    import os
+
+    from aws_arch_agent.agent.v1 import detect_language, detect_source
+    from aws_arch_agent.agent.v2_graph import analyze_v2
+
+    fixture = Path(__file__).parent / "fixtures" / f"cdk-{language}"
+    missing = [tool for tool in (_LANGUAGE_FIXTURES[language], "cdk") if shutil.which(tool) is None]
+    if missing:
+        if os.environ.get("REQUIRE_CDK_LANGUAGES") == "1":
+            pytest.fail(f"missing on PATH: {', '.join(missing)}")
+        pytest.skip(f"missing on PATH: {', '.join(missing)}")
+    assert detect_source(fixture) == "cdk"
+    assert detect_language(fixture) == "unknown"  # the V1 source rules read TS and Python only
+    _report, ctx, findings, warnings = analyze_v2(fixture, use_llm=False)
+    assert ctx.notes["templates_scanned"] >= 1, warnings
+    s3 = {f.id for f in findings if f.id.startswith("CF-S3-") and f.file and "cdk.out" in f.file}
+    assert {"CF-S3-001", "CF-S3-005"} <= s3, warnings
+    assert not any(f.suggested_code for f in findings if f.id == "CF-S3-005")  # no snippet in this language
+
+
+def test_synth_uses_the_cdk_cli_when_the_app_has_no_package_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aws_arch_agent.tools import cdk_synth
+
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd, **_kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(cdk_synth.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cdk_synth.subprocess, "run", fake_run)
+    cdk_synth.run_cdk_synth(tmp_path)
+    assert seen["cmd"][:2] == ["/usr/bin/cdk", "synth"]  # type: ignore[index]
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    cdk_synth.run_cdk_synth(tmp_path)
+    assert seen["cmd"][:3] == ["/usr/bin/npx", "cdk", "synth"]  # type: ignore[index]

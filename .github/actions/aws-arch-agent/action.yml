@@ -14,7 +14,7 @@ inputs:
     required: false
     default: auto
   format:
-    description: Output format (markdown, json, sarif, html, or codequality). With html, set out to a .html path.
+    description: Output format (markdown, json, sarif, html, codequality, or asff). With html, set out to a .html path. asff needs region and AWS_ACCOUNT_ID or live-account.
     required: false
     default: markdown
   out:

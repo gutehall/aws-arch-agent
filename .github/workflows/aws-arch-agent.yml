@@ -93,6 +93,55 @@ jobs:
         # The 70% gate is for the full suite. This job runs one test.
         run: .venv/bin/pytest tests/test_cdk_synth.py::test_run_cdk_synth_on_minimal_fixture -v --no-cov
 
+  cdk-synth-languages:
+    # CDK apps in Java, Go and C#: V2 synth runs their app command, then the template checks.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20"
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install ripgrep and the CDK CLI
+        run: |
+          sudo apt-get update && sudo apt-get install -y ripgrep maven
+          npm install -g aws-cdk@2.1116.0
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          .venv/bin/pip install -e ".[dev,v2]"
+
+      - name: Synthesise and scan the Java, Go and C# fixtures
+        env:
+          REQUIRE_CDK_LANGUAGES: "1"
+        run: .venv/bin/pytest tests/test_cdk_synth.py -k each_language -v --no-cov
+
   windows:
     # The scanner runs subprocesses (ripgrep, npx) and reads paths; check it on Windows too.
     runs-on: windows-latest

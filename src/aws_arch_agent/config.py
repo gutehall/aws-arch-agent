@@ -16,12 +16,12 @@ from aws_arch_agent.rules.themes import THEMES
 from aws_arch_agent.rules.themes import parse as parse_themes
 
 SeverityThreshold = Literal["high", "medium", "low", "none"]
-OutputFormat = Literal["markdown", "json", "sarif", "html", "codequality"]
+OutputFormat = Literal["markdown", "json", "sarif", "html", "codequality", "asff"]
 LLMMode = Literal["full", "compact"]
 
-_FORMATS = ("markdown", "json", "sarif", "html", "codequality")
+_FORMATS = ("markdown", "json", "sarif", "html", "codequality", "asff")
 _FORMAT_SUFFIXES = {"markdown": "md", "json": "json", "sarif": "sarif", "html": "html",
-                    "codequality": "codequality.json"}
+                    "codequality": "codequality.json", "asff": "asff.json"}
 _SUFFIX_FORMATS = {".md": "markdown", ".markdown": "markdown", ".json": "json", ".sarif": "sarif",
                    ".html": "html", ".htm": "html"}
 _FAIL_ON = ("high", "medium", "low", "none")
@@ -438,6 +438,7 @@ def load_config(
     else:
         resolved_format = (
             "codequality" if named_out.lower().endswith(".codequality.json")
+            else "asff" if named_out.lower().endswith(".asff.json")
             else _SUFFIX_FORMATS.get(Path(named_out).suffix.lower(), "html")
         ) if named_out else "html"
     resolved_out = named_out or f"report.{_FORMAT_SUFFIXES[resolved_format]}"

@@ -91,3 +91,8 @@ cdk.out/
 /report.sarif
 *.sarif
 /report.html
+
+# Build output of the CDK language fixtures (synthesised in CI)
+tests/fixtures/cdk-java/target/
+tests/fixtures/cdk-csharp/src/App/bin/
+tests/fixtures/cdk-csharp/src/App/obj/

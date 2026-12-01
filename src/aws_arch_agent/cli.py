@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -44,6 +45,7 @@ from aws_arch_agent.report.html import render_html
 from aws_arch_agent.report.summary import _span_text, build_summary, terminal_lines
 from aws_arch_agent.report.codequality import render_codequality
 from aws_arch_agent.report.sarif import BASELINE_SUPPRESSION, render_sarif
+from aws_arch_agent.report import asff
 from aws_arch_agent.report.scan_notes import scan_notes
 from aws_arch_agent.rules.runner import failed_rule_ids
 from aws_arch_agent.tools.files import iter_files, truncation_message
@@ -58,7 +60,7 @@ console = Console()
 
 SEVERITY_ORDER = ("Low", "Medium", "High")
 _MODES = ("auto", "v1", "v2")
-_FORMATS = ("markdown", "json", "sarif", "html", "codequality")
+_FORMATS = ("markdown", "json", "sarif", "html", "codequality", "asff")
 _FAIL_ON = ("high", "medium", "low", "none")
 _LLM_MODES = ("full", "compact")
 
@@ -224,6 +226,48 @@ def changed_files(repo_path: Path, ref: str) -> set[str]:
     return {name[len(prefix):] if prefix and name.startswith(prefix) else name for name in names}
 
 
+def _asff_target(facts: account.AccountFacts | None, region: str | None) -> tuple[str, str]:
+    """(account id, Region) for ASFF: the --live-account read, else AWS_ACCOUNT_ID; --region,
+    else AWS_REGION or AWS_DEFAULT_REGION. Exits when either is unknown."""
+    acct = (facts.account_id if facts is not None else None) or os.environ.get("AWS_ACCOUNT_ID", "")
+    where = region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
+    if not (acct.isdigit() and len(acct) == 12):
+        _fail("ASFF needs the AWS account id: pass --live-account, or set AWS_ACCOUNT_ID (12 digits).")
+    if not where:
+        _fail("ASFF needs an AWS Region: pass --region, or set AWS_REGION.")
+    return acct, where
+
+
+def _render_asff(
+    ctx: RepoContext, findings: list[Finding], target: tuple[str, str],
+    enforce_baseline: bool, accepted: set[Fingerprint] | None,
+) -> list[dict]:
+    flags = [is_baselined(f, accepted or set()) for f in findings] if enforce_baseline else None
+    return asff.render_asff(ctx, findings, account=target[0], region=target[1], accepted=flags)
+
+
+def _import_to_security_hub(
+    ctx: RepoContext, findings: list[Finding], target: tuple[str, str],
+    enforce_baseline: bool, accepted: set[Fingerprint] | None, archive: bool = True,
+) -> list[str]:
+    """Import into Security Hub. Returns report warnings (a failed call or rejected findings).
+    archive=False keeps earlier findings active (a rule crashed, so absence proves nothing)."""
+    acct, region = target
+    try:
+        client = account.boto3_client_factory(region)("securityhub", region_name=region)
+        imported, archived, failed = asff.import_findings(
+            client, _render_asff(ctx, findings, target, enforce_baseline, accepted),
+            repo=asff.repo_name(ctx), account=acct, region=region, archive=archive,
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed import is a warning, the scan stands
+        return [f"Security Hub import failed: {exc}"]
+    console.print(f"Security Hub: {imported} finding(s) imported, {archived} archived ({region})", markup=False)
+    out = [f"Security Hub rejected {line}" for line in failed[:20]]
+    if not archive:
+        out.append("Security Hub: earlier findings were not archived, because a rule failed in this scan.")
+    return out
+
+
 def _fail(message: str) -> NoReturn:
     console.print(message, style="red", markup=False)
     raise typer.Exit(code=1)
@@ -245,8 +289,8 @@ def _v2_installed() -> bool:
 
 
 def _synth_available() -> bool:
-    """Whether `npx cdk synth` can run (Node.js on PATH)."""
-    return shutil.which("npx") is not None
+    """Whether cdk synth can run: npx (Node.js) or the CDK CLI on PATH."""
+    return shutil.which("npx") is not None or shutil.which("cdk") is not None
 
 
 def _auto_mode(
@@ -269,7 +313,7 @@ def _auto_mode(
                       "which does not synthesise or price the stacks. Pass --mode v2 with --templates cdk.out "
                       "to price synthesised stacks.")
     missing = [what for ok, what in ((_v2_installed(), "the v2 extra (pip install 'aws-arch-agent[v2]')"),
-                                     (_synth_available(), "Node.js (npx)")) if not ok]
+                                     (_synth_available(), "Node.js (npx) or the CDK CLI")) if not ok]
     if not missing:
         return "v2", None
     return "v1", (f"CDK detected, but synth needs {' and '.join(missing)}: scanning with V1, "
@@ -388,6 +432,11 @@ def analyze(
         help="Git ref (e.g. origin/main): only findings in files changed since the merge base "
              "count for --fail-on, and the report opens with them. Rules still read the whole repo",
     ),
+    securityhub_import: bool = typer.Option(
+        False, "--securityhub-import",
+        help="Import the findings into AWS Security Hub (BatchImportFindings) and archive this repo's "
+             "earlier ones that are gone. Needs --live-account",
+    ),
     strict_rules: bool = typer.Option(
         False, "--strict-rules",
         help="Exit 1 when any rule raised during the scan (its findings are missing)",
@@ -399,7 +448,8 @@ def analyze(
     config: str | None = typer.Option(None, "--config", help="Path to config file (JSON or YAML)"),
     format: str = typer.Option(
         "html", "--format", "-f",
-        help="Output format: html (default) | markdown | json | sarif | codequality (GitLab Code Quality). Default: from --out's suffix, else html",
+        help="Output format: html (default) | markdown | json | sarif | codequality (GitLab Code Quality) | "
+             "asff (AWS Security Hub). Default: from --out's suffix, else html",
     ),
     fail_on: str = typer.Option(
         "none", "--fail-on", help="Exit non-zero if any finding has this severity or higher (high|medium|low|none)"
@@ -604,7 +654,12 @@ def analyze(
         ))
 
         use_llm = not cfg.no_llm
+        if securityhub_import and not live_account:
+            _fail("--securityhub-import needs --live-account (its credentials, account and Region).")
         account_facts = account.read_live(cfg.region) if live_account else None
+        asff_target: tuple[str, str] | None = None
+        if cfg.format == "asff" or securityhub_import:
+            asff_target = _asff_target(account_facts, cfg.region)
         with pricing.use_provider(price_provider):
             report_md, ctx_report, findings, warnings = _run(
                 mode_value, repo_path, max_files, use_llm, cfg, iac_value, tf_plan_path, account_facts, finops,
@@ -715,6 +770,8 @@ def analyze(
             if enforce_baseline:
                 open_findings = filter_new_findings(open_findings, accepted_before or set())
             content = render_codequality(open_findings)
+        elif cfg.format == "asff" and asff_target is not None:
+            content = asff.dumps(_render_asff(ctx_report, findings, asff_target, enforce_baseline, accepted_before))
         elif cfg.format == "json":
             content = render_json(ctx_report, findings, warnings=warnings)
         elif cfg.format == "sarif":
@@ -742,6 +799,11 @@ def analyze(
         # Before any exit, so a failing run still shows what it found.
         for line in terminal_lines(build_summary(findings), str(out_path)):
             console.print(line, markup=False, highlight=False, emoji=False, soft_wrap=True)
+
+        if securityhub_import and asff_target is not None:
+            warnings = [*warnings, *_import_to_security_hub(
+                ctx_report, findings, asff_target, enforce_baseline, accepted_before,
+                archive=not failed_rules)]
 
         if suggestions:
             suggestions_path = Path(suggestions).expanduser().resolve()
