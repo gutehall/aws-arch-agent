@@ -6,12 +6,12 @@ No AWS credentials needed. Price lookups are the only network calls unless you p
 
 ## Install
 
-Needs Python 3.11+, git, and [ripgrep](https://github.com/BurntSushi/ripgrep#installation). Latest release: [v1.4.0](https://github.com/gutehall/aws-arch-agent/releases/tag/v1.4.0).
+Needs Python 3.11+, git, and [ripgrep](https://github.com/BurntSushi/ripgrep#installation). Latest release: [v1.5.1](https://github.com/gutehall/aws-arch-agent/releases/tag/v1.5.1).
 
 ```bash
-pip install "aws-arch-agent==1.4.0"
+pip install "aws-arch-agent==1.5.1"
 # or from GitHub:
-pip install "git+https://github.com/gutehall/aws-arch-agent@v1.4.0"
+pip install "git+https://github.com/gutehall/aws-arch-agent@v1.5.1"
 ```
 
 | Extra | Adds |
@@ -80,7 +80,7 @@ aws-arch-agent --repo . --no-llm --fail-on high --enforce-baseline
 On a pull request, `--changed-since origin/main` counts only findings in changed files. To accept one finding inline, add `# aws-arch-agent: ignore <RULE_ID> reason="..."` ([inline suppressions](docs/CONFIG.md#inline-suppressions)).
 
 ```yaml
-- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.4.0
+- uses: gutehall/aws-arch-agent/.github/actions/aws-arch-agent@v1.5.1
   with:
     repo: .
     fail-on: high
@@ -89,7 +89,7 @@ On a pull request, `--changed-since origin/main` counts only findings in changed
     enforce-baseline: "true"
 ```
 
-Other CI systems use the image `ghcr.io/gutehall/aws-arch-agent:v1.4.0` (`-v2` adds Node). See [GitHub Action](docs/REFERENCE.md#github-action), [Other CI systems](docs/REFERENCE.md#other-ci-systems), and [pre-commit hook](docs/REFERENCE.md#pre-commit-hook).
+Other CI systems use the image `ghcr.io/gutehall/aws-arch-agent:v1.5.1` (`-v2` adds Node). See [GitHub Action](docs/REFERENCE.md#github-action), [Other CI systems](docs/REFERENCE.md#other-ci-systems), and [pre-commit hook](docs/REFERENCE.md#pre-commit-hook).
 
 Pin a release tag: a minor release can add checks.
 
