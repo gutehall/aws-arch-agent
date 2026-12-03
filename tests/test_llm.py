@@ -93,7 +93,9 @@ def test_other_providers_are_refused_without_a_call(
         result = client.polish("prompt", "system")
     post.assert_not_called()
     assert (result.status, result.text) == ("fallback", "prompt")
-    assert result.line == "LLM: fallback (unsupported LLM_PROVIDER, use ollama or selfhosted)"
+    assert result.line == (
+        "LLM: fallback (unsupported LLM_PROVIDER, use ollama, selfhosted, or bedrock)"
+    )
 
 
 def test_no_cloud_sdk_in_the_source_or_the_dependencies() -> None:
@@ -577,3 +579,262 @@ def test_a_400_unrelated_to_the_schema_does_not_drop_it(monkeypatch: pytest.Monk
     with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as ok:
         client.polish("p", "s", json_reply=SCHEMA)
     assert _chats(ok)[-1].kwargs["json"]["format"] == SCHEMA
+
+
+# --- Amazon Bedrock (LLM_PROVIDER=bedrock) -------------------------------------------------
+
+ERGO = "us.amazon.ergo-1.0"
+
+
+def _bedrock(monkeypatch: pytest.MonkeyPatch, **env: str) -> LLMClient:
+    for name in (*CONFIG_VARS, "BEDROCK_MODEL", "BEDROCK_REGION", "BEDROCK_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    monkeypatch.setenv("BEDROCK_MODEL", ERGO)
+    for name, value in env.items():
+        if value:
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.delenv(name, raising=False)
+    return LLMClient()
+
+
+def _converse(*blocks: dict) -> dict:
+    return {"output": {"message": {"role": "assistant", "content": list(blocks)}}}
+
+
+def _runtime(response: object = None, error: Exception | None = None) -> MagicMock:
+    runtime = MagicMock()
+    if error is not None:
+        runtime.converse.side_effect = error
+    else:
+        runtime.converse.return_value = response
+    return runtime
+
+
+def _polish_bedrock(client: LLMClient, runtime: MagicMock) -> LLMResult:
+    with patch.object(LLMClient, "_bedrock_client", return_value=runtime), \
+            patch("aws_arch_agent.tools.llm.requests.Session.post") as post:
+        result = client.polish("prompt", "system")
+    post.assert_not_called()
+    return result
+
+
+def test_bedrock_converse_reply_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch)
+    runtime = _runtime(_converse({"text": "polished"}))
+    result = _polish_bedrock(client, runtime)
+    assert (result.text, result.status, result.provider, result.model, result.reason) == (
+        "polished", "ok", "bedrock", ERGO, None,
+    )
+    assert result.line == f"LLM: bedrock/{ERGO} responded"
+    runtime.converse.assert_called_once_with(
+        modelId=ERGO,
+        system=[{"text": "system"}],
+        messages=[{"role": "user", "content": [{"text": "prompt"}]}],
+        inferenceConfig={"maxTokens": 8192},
+    )
+
+
+def test_bedrock_reasoning_blocks_are_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    reasoning = {"reasoningContent": {"reasoningText": {"text": "thinking...", "signature": "x"}}}
+    result = _polish_bedrock(_bedrock(monkeypatch), _runtime(_converse(reasoning, {"text": "answer"})))
+    assert (result.status, result.text) == ("ok", "answer")
+
+
+@pytest.mark.parametrize("response", [
+    _converse({"reasoningContent": {"reasoningText": {"text": "thinking only"}}}),
+    _converse({"text": "  \n"}),
+    _converse(),
+    {"output": {}},
+    {},
+])
+def test_bedrock_empty_reply_is_invalid(monkeypatch: pytest.MonkeyPatch, response: dict) -> None:
+    result = _polish_bedrock(_bedrock(monkeypatch), _runtime(response))
+    assert (result.status, result.text, result.provider, result.model) == (
+        "invalid", "prompt", "bedrock", ERGO,
+    )
+    assert result.reason == "Bedrock returned an empty reply"
+
+
+def test_bedrock_model_falls_back_to_llm_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch, BEDROCK_MODEL="", LLM_MODEL="global.amazon.ergo-1.0")
+    assert client.bedrock_model == "global.amazon.ergo-1.0"
+
+
+def test_bedrock_without_a_model_makes_no_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch, BEDROCK_MODEL="")
+    with patch.object(LLMClient, "_bedrock_client") as factory:
+        result = client.polish("prompt", "system")
+    factory.assert_not_called()
+    assert (result.status, result.text, result.provider, result.model, result.reason) == (
+        "fallback", "prompt", "bedrock", None, "BEDROCK_MODEL not set",
+    )
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("", 8192), ("16000", 16000), ("0", 8192), ("-1", 8192), ("lots", 8192),
+])
+def test_bedrock_max_tokens(monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+    client = _bedrock(monkeypatch, BEDROCK_MAX_TOKENS=raw)
+    runtime = _runtime(_converse({"text": "ok"}))
+    _polish_bedrock(client, runtime)
+    assert runtime.converse.call_args.kwargs["inferenceConfig"] == {"maxTokens": expected}
+
+
+def _fake_sdk() -> tuple[MagicMock, MagicMock, dict]:
+    boto3, config_module = MagicMock(), MagicMock()
+    botocore = MagicMock(config=config_module)
+    modules = {"boto3": boto3, "botocore": botocore, "botocore.config": config_module}
+    return boto3, config_module, modules
+
+
+def test_bedrock_client_gets_region_timeout_and_adaptive_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_TIMEOUT_S", "120")
+    client = _bedrock(monkeypatch, BEDROCK_REGION="eu-west-1")
+    boto3, config_module, modules = _fake_sdk()
+    with patch.dict("sys.modules", modules):
+        runtime = client._bedrock_client()
+        assert client._bedrock_client() is runtime  # built once per client
+    boto3.Session.assert_called_once_with(region_name="eu-west-1")
+    config_module.Config.assert_called_once_with(
+        read_timeout=120.0,
+        connect_timeout=10,
+        retries={"max_attempts": 5, "mode": "adaptive"},
+    )
+    boto3.Session.return_value.client.assert_called_once_with(
+        "bedrock-runtime", config=config_module.Config.return_value,
+    )
+
+
+def test_bedrock_client_is_built_once_across_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    client = _bedrock(monkeypatch)
+    boto3, _, modules = _fake_sdk()
+    built: list[object] = []
+    with patch.dict("sys.modules", modules):
+        threads = [threading.Thread(target=lambda: built.append(client._bedrock_client()))
+                   for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+    boto3.Session.assert_called_once()
+    assert len(built) == 6 and len({id(b) for b in built}) == 1
+
+
+def test_bedrock_region_defaults_to_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch)
+    boto3, _, modules = _fake_sdk()
+    with patch.dict("sys.modules", modules):
+        client._bedrock_client()
+    boto3.Session.assert_called_once_with(region_name=None)
+
+
+def test_bedrock_without_boto3_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch)
+    with patch.dict("sys.modules", {"boto3": None}):  # None makes the import raise ImportError
+        result = client.polish("prompt", "system")
+    assert (result.status, result.text, result.provider) == ("fallback", "prompt", "bedrock")
+    assert result.reason == "boto3 not installed (install aws-arch-agent[bedrock])"
+
+
+SECRET = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x AKIAIOSFODNN7EXAMPLE"
+
+
+def _botocore_error(name: str, base: type[Exception] = Exception) -> type[Exception]:
+    return type(name, (base,), {})
+
+
+def _client_error(code: str) -> Exception:
+    error = _botocore_error("ClientError")(SECRET)
+    error.response = {"Error": {"Code": code, "Message": SECRET}}  # type: ignore[attr-defined]
+    return error
+
+
+@pytest.mark.parametrize("error, reason", [
+    (_botocore_error("NoCredentialsError")(SECRET), "no AWS credentials for Bedrock"),
+    (_botocore_error("PartialCredentialsError")(SECRET), "no AWS credentials for Bedrock"),
+    # botocore's subclasses are matched through their bases
+    (_botocore_error("Sub", _botocore_error("NoCredentialsError"))(SECRET),
+     "no AWS credentials for Bedrock"),
+    (_botocore_error("NoRegionError")(SECRET), "no AWS region configured for Bedrock"),
+    (_client_error("ThrottlingException"), "Bedrock request throttled"),
+    (_client_error("AccessDeniedException"), "Bedrock access denied"),
+    (_client_error("ValidationException"), "Bedrock rejected the request"),
+    (_client_error("ModelNotReadyException"), "Bedrock request failed"),
+    (RuntimeError(SECRET), "Bedrock request failed"),
+])
+def test_bedrock_errors_have_static_reasons(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, reason: str
+) -> None:
+    result = _polish_bedrock(_bedrock(monkeypatch), _runtime(error=error))
+    assert (result.status, result.text, result.provider, result.model, result.reason) == (
+        "fallback", "prompt", "bedrock", ERGO, reason,
+    )
+    for leak in ("arn:aws", "123456789012", "AKIA"):
+        assert leak not in result.line
+        assert leak not in str(result.to_dict())
+
+
+def test_bedrock_keeps_the_full_prompt_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _bedrock(monkeypatch)
+    with patch("aws_arch_agent.tools.llm.requests.Session.post") as post, \
+            patch("aws_arch_agent.tools.llm.requests.get") as get:
+        assert client.prompt_chars(48_000) == 48_000
+    post.assert_not_called()
+    get.assert_not_called()
+
+
+def test_bedrock_calls_run_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    client = _bedrock(monkeypatch)
+    both_in_flight = threading.Barrier(2, timeout=5)
+
+    def converse(**_: object) -> dict:
+        both_in_flight.wait()  # breaks (and fails the call) if calls take turns
+        return _converse({"text": "ok"})
+
+    runtime = MagicMock()
+    runtime.converse.side_effect = converse
+    results: list[LLMResult] = []
+    with patch.object(LLMClient, "_bedrock_client", return_value=runtime), \
+            patch("aws_arch_agent.tools.llm._ollama_slots", side_effect=AssertionError("slot taken")):
+        threads = [threading.Thread(target=lambda: results.append(client.polish("p", "s")))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+    assert [r.status for r in results] == ["ok", "ok"]
+
+
+@pytest.mark.parametrize("provider", ["ollama", "selfhosted"])
+def test_aws_settings_alone_never_reach_bedrock(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
+    monkeypatch.setenv("BEDROCK_MODEL", ERGO)
+    client = _client(monkeypatch, provider)
+    reply = _ollama_reply({"message": {"content": "ok"}, "choices": [{"message": {"content": "ok"}}]})
+    with patch.object(LLMClient, "_bedrock_client", side_effect=AssertionError("Bedrock")), \
+            patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=reply):
+        result = client.polish("prompt", "system")
+    assert (result.status, result.provider) == ("ok", provider)
+
+
+def test_the_llm_module_does_not_import_boto3() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, aws_arch_agent.tools.llm as m; m.LLMClient(); "
+        "print('boto3' in sys.modules or 'botocore' in sys.modules)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

@@ -1,4 +1,4 @@
-"""LLM client for self-hosted models only: Ollama or an OpenAI-compatible server."""
+"""LLM client: Ollama or an OpenAI-compatible server you host, or Amazon Bedrock when opted in."""
 from __future__ import annotations
 
 import functools
@@ -48,6 +48,25 @@ LLMStatus = Literal["ok", "fallback", "skipped", "invalid", "partial"]
 # it) and queues the rest, so callers past that would spend their timeout waiting in its queue.
 # They take turns here instead, OLLAMA_CONCURRENCY at a time.
 DEFAULT_OLLAMA_CONCURRENCY = 1
+# Bedrock reply budget. A reasoning model (Amazon Ergo) thinks before it answers and needs at
+# least 8192 output tokens to reach the text; leaving maxTokens unset reserves the model's whole
+# output quota per request and gets throttled. BEDROCK_MAX_TOKENS overrides it.
+DEFAULT_BEDROCK_MAX_TOKENS = 8192
+BEDROCK_CONNECT_TIMEOUT_S = 10
+BEDROCK_MAX_ATTEMPTS = 5
+# Static reasons for Bedrock failures, by botocore exception class or ClientError code, so no
+# exception text (ARNs, account IDs, credentials) reaches the report.
+_BEDROCK_ERRORS = {
+    "NoCredentialsError": "no AWS credentials for Bedrock",
+    "PartialCredentialsError": "no AWS credentials for Bedrock",
+    "NoRegionError": "no AWS region configured for Bedrock",
+}
+_BEDROCK_CLIENT_ERRORS = {
+    "ThrottlingException": "Bedrock request throttled",
+    "AccessDeniedException": "Bedrock access denied",
+    "ValidationException": "Bedrock rejected the request",
+}
+BEDROCK_NOT_INSTALLED = "boto3 not installed (install aws-arch-agent[bedrock])"
 _activity = threading.local()
 
 
@@ -133,6 +152,17 @@ def _ollama_slots(concurrency: int) -> threading.Semaphore:
     return threading.Semaphore(concurrency)
 
 
+def bedrock_max_tokens() -> int:
+    """BEDROCK_MAX_TOKENS when it is a positive whole number, else 8192."""
+    raw = os.getenv("BEDROCK_MAX_TOKENS", "").strip()
+    if not raw:
+        return DEFAULT_BEDROCK_MAX_TOKENS
+    if raw.isdecimal() and int(raw) > 0:
+        return int(raw)
+    logger.warning("Ignoring BEDROCK_MAX_TOKENS=%r: not a positive whole number", raw)
+    return DEFAULT_BEDROCK_MAX_TOKENS
+
+
 def ollama_think() -> bool | None:
     """OLLAMA_THINK as a bool, else llm.think; None is auto."""
     raw = os.getenv("OLLAMA_THINK", "").strip().lower()
@@ -196,7 +226,10 @@ class LLMResult:
 
 NO_LLM = LLMResult("", "skipped", reason="--no-llm")
 NO_CALL = LLMResult("", "skipped", reason="no LLM call made")
-NOT_CONFIGURED = "no LLM configured: set OLLAMA_HOST or LLM_BASE_URL, or run Ollama on localhost:11434"
+NOT_CONFIGURED = (
+    "no LLM configured: set OLLAMA_HOST or LLM_BASE_URL, set LLM_PROVIDER=bedrock, "
+    "or run Ollama on localhost:11434"
+)
 # Any of these means the user chose a model server. With none set, a local Ollama is used
 # when one answers on its default port with at least one model pulled.
 CONFIG_VARS = ("OLLAMA_HOST", "OLLAMA_MODEL", "LLM_BASE_URL", "LLM_MODEL", "LLM_PROVIDER")
@@ -280,7 +313,9 @@ def aggregate_results(results: Iterable[LLMResult], allow_partial: bool = False)
 
 
 class LLMClient:
-    """Calls the configured self-hosted model. There is no cloud provider, by design.
+    """Calls the configured model: Ollama or a server you host by default. Amazon Bedrock is
+    the one cloud provider, and only with LLM_PROVIDER=bedrock: AWS credentials alone never
+    send a prompt to it.
 
     A scan builds one client and shares it, so its HTTP connections, its model and the one
     context it picks (size_context) hold for every call of the scan.
@@ -295,6 +330,12 @@ class LLMClient:
         self._context_tokens: int | None = None  # asked of Ollama until it answers
         self.selfhosted_url = os.getenv("LLM_BASE_URL", "")
         self.selfhosted_model = os.getenv("LLM_MODEL", "")
+        # Never defaulted: the inference profile (us. or global.) decides where prompts go.
+        self.bedrock_model = os.getenv("BEDROCK_MODEL", "").strip() or self.selfhosted_model.strip()
+        self.bedrock_region = os.getenv("BEDROCK_REGION", "").strip() or None
+        self.bedrock_max_tokens = bedrock_max_tokens()
+        self._bedrock_runtime: Any = None  # built on the first Bedrock call
+        self._bedrock_lock = threading.Lock()
         self.concurrency = ollama_concurrency()
         self.session = requests.Session()
         adapter = HTTPAdapter(pool_connections=1, pool_maxsize=self.concurrency)
@@ -328,7 +369,7 @@ class LLMClient:
     def context_tokens(self) -> int | None:
         """The context Ollama really runs: the scan's num_ctx, capped at what the model was
         trained on. Ollama caps it too, then cuts a longer prompt from the middle, instructions
-        and all. None for a self-hosted server, which does not say."""
+        and all. None for a self-hosted server or Bedrock, which do not say."""
         if self.provider != "ollama":
             return None
         if self._context_tokens is not None:
@@ -346,7 +387,7 @@ class LLMClient:
 
     def context_limit(self) -> int | None:
         """The most context this model can get in any scan: OLLAMA_NUM_CTX (or the largest
-        bucket), capped at its trained context. None for a self-hosted server."""
+        bucket), capped at its trained context. None for a self-hosted server or Bedrock."""
         if self.provider != "ollama":
             return None
         wanted = self.ollama_num_ctx or CONTEXT_BUCKETS[-1]
@@ -385,10 +426,15 @@ class LLMClient:
         if self.provider == "selfhosted":
             _announce()
             return self._selfhosted(markdown, system)
+        if self.provider == "bedrock":
+            # No Ollama slot: Bedrock serves the six V2 pillars side by side.
+            _announce()
+            return self._bedrock(markdown, system)
         # No fall-through: a leftover setting must not send the prompt somewhere unexpected.
         logger.warning("Unsupported LLM_PROVIDER: %s", self.provider)
         return LLMResult(
-            markdown, "fallback", reason="unsupported LLM_PROVIDER, use ollama or selfhosted"
+            markdown, "fallback",
+            reason="unsupported LLM_PROVIDER, use ollama, selfhosted, or bedrock",
         )
 
     def _ollama(self, prompt: str, system: str, json_reply: bool | dict[str, Any] = False) -> LLMResult:
@@ -464,6 +510,72 @@ class LLMClient:
             return LLMResult(
                 prompt, "fallback", "selfhosted", model, "Self-hosted LLM request failed"
             )
+
+    def _bedrock_client(self) -> Any:
+        """The bedrock-runtime client, built once per LLMClient. boto3 is imported here only,
+        so a scan that never sets LLM_PROVIDER=bedrock never loads it."""
+        with self._bedrock_lock:
+            if self._bedrock_runtime is None:
+                import boto3  # type: ignore[import-not-found]
+                from botocore.config import Config  # type: ignore[import-not-found]
+
+                config = Config(
+                    read_timeout=llm_timeout_s(),
+                    connect_timeout=BEDROCK_CONNECT_TIMEOUT_S,
+                    retries={"max_attempts": BEDROCK_MAX_ATTEMPTS, "mode": "adaptive"},
+                )
+                session = boto3.Session(region_name=self.bedrock_region)
+                self._bedrock_runtime = session.client("bedrock-runtime", config=config)
+            return self._bedrock_runtime
+
+    def _bedrock(self, prompt: str, system: str) -> LLMResult:
+        """Amazon Bedrock's Converse API. Reasoning blocks are dropped; only text is the reply."""
+        model = self.bedrock_model
+        if not model:
+            return LLMResult(prompt, "fallback", "bedrock", None, "BEDROCK_MODEL not set")
+        try:
+            client = self._bedrock_client()
+            response = client.converse(
+                modelId=model,
+                system=[{"text": system}],
+                messages=[{"role": "user", "content": [{"text": prompt}]}],
+                inferenceConfig={"maxTokens": self.bedrock_max_tokens},
+            )
+        except Exception as e:
+            reason = _bedrock_reason(e)
+            logger.warning("Bedrock request failed: %s", reason)
+            return LLMResult(prompt, "fallback", "bedrock", model, reason)
+        return _from_reply(_converse_text(response), prompt, "bedrock", model, "Bedrock")
+
+
+def _bedrock_reason(error: Exception) -> str:
+    """A static reason for a Bedrock failure, matched by class name so botocore need not be
+    imported to tell them apart. Nothing from the exception's text is kept."""
+    if isinstance(error, ImportError):
+        return BEDROCK_NOT_INSTALLED
+    names = [cls.__name__ for cls in type(error).__mro__]
+    for name in names:
+        if name in _BEDROCK_ERRORS:
+            return _BEDROCK_ERRORS[name]
+    if "ClientError" in names:
+        response = getattr(error, "response", None)
+        detail = response.get("Error") if isinstance(response, dict) else None
+        code = detail.get("Code") if isinstance(detail, dict) else None
+        if code in _BEDROCK_CLIENT_ERRORS:
+            return _BEDROCK_CLIENT_ERRORS[code]
+    return "Bedrock request failed"
+
+
+def _converse_text(response: Any) -> str | None:
+    """The text blocks of a Converse reply, joined; reasoningContent blocks are skipped."""
+    try:
+        content = response["output"]["message"]["content"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(content, list):
+        return None
+    texts = [b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
+    return "".join(texts)
 
 
 def _room_chars(tokens: int) -> int:

@@ -94,11 +94,11 @@ aws-arch-agent --repo . --iac terraform --tf-plan infra/plan.json --no-llm
 
 ## LLM providers
 
-LLM output is optional and self-hosted only. The default calls Ollama on localhost. `--no-llm` skips it. If the model does not answer, the findings stay as the rules wrote them.
+LLM output is optional. The default calls Ollama on localhost; a server you host or Amazon Bedrock is opt-in. `--no-llm` skips it. If the model does not answer, the findings stay as the rules wrote them.
 
 | Variable | Purpose |
 |----------|---------|
-| `LLM_PROVIDER` | `ollama` (default) or `selfhosted`. Any other value makes no call and reports `fallback` |
+| `LLM_PROVIDER` | `ollama` (default), `selfhosted` or `bedrock` ([Amazon Bedrock](#amazon-bedrock)). Any other value makes no call and reports `fallback` |
 | `OLLAMA_HOST`, `OLLAMA_MODEL` | Ollama server and model (e.g. `qwen2.5-coder:7b`). `OLLAMA_MODEL` always wins. With `OLLAMA_HOST` set and no `OLLAMA_MODEL`, the model is `llama3:8b`. With none of `OLLAMA_HOST`, `OLLAMA_MODEL`, `LLM_BASE_URL`, `LLM_MODEL` or `LLM_PROVIDER` set, the scan asks `http://localhost:11434/api/tags` once (1 s timeout). If a local Ollama answers with a model pulled, the scan picks one on first use (see [Local model selection](#local-model-selection)). Otherwise it makes no LLM call and the report says `LLM: skipped (no LLM configured: ...)` |
 | `LLM_TIMEOUT_S` | Seconds one LLM request may take. Default `300` (or `llm.timeout_s`). A local model answering a full verdict batch can take minutes |
 | `OLLAMA_NUM_CTX` | Ollama context size in tokens, used as given (or `llm.num_ctx`). When neither is set, each scan picks one size for its longest prompt, from `8192`, `16384`, `24576` and `32768`, and keeps it for every call of the scan, so Ollama never reallocates its KV cache mid-scan and a small scan does not reserve a large one. Ollama caps the context at the model's trained context (8192 for `llama3:8b`), and the agent sizes its prompts to the smaller of the two: verdicts go in smaller batches, and hypotheses are skipped when the rule catalog alone does not fit. An OpenAI-compatible server sets its own context |
@@ -107,10 +107,47 @@ LLM output is optional and self-hosted only. The default calls Ollama on localho
 | `OLLAMA_TEMPERATURE` | Sampling temperature, `0` to `2`. Default `0`, so the same findings get the same verdicts run after run. The self-hosted server also gets `temperature: 0` |
 | `OLLAMA_KEEP_ALIVE` | How long Ollama keeps the model loaded after a call. Default `10m` (or `llm.keep_alive`), so the weights stay loaded between `cdk synth` and the LLM pass and across back-to-back scans. A bare number is seconds; `-1` keeps it loaded |
 | `LLM_BASE_URL`, `LLM_MODEL` | OpenAI-compatible server (vLLM, llama.cpp, LM Studio, LocalAI) and model. The URL ends before `/chat/completions`, e.g. `http://localhost:8000/v1` |
+| `BEDROCK_MODEL` | With `LLM_PROVIDER=bedrock`: the Bedrock model or inference profile ID, e.g. `us.amazon.ergo-1.0`. Falls back to `LLM_MODEL`. Required: with neither set, no call is made and the report says `LLM: fallback (BEDROCK_MODEL not set)` |
+| `BEDROCK_REGION` | With `LLM_PROVIDER=bedrock`: the Bedrock Region. Unset, boto3 resolves it (`AWS_REGION`, `AWS_DEFAULT_REGION`, the profile) |
+| `BEDROCK_MAX_TOKENS` | With `LLM_PROVIDER=bedrock`: `maxTokens` sent on every request. Default `8192`. An invalid value warns and uses `8192` |
 
-Cloud LLM providers are not supported. Prompts include source code around each finding and go to the server these settings name, so point them at infrastructure you control. The tool does not check where that server runs, and it sends no API key. Where prompts go (`OLLAMA_HOST`, `LLM_BASE_URL`, `LLM_PROVIDER`) is set in the environment only: the `llm:` config section takes tuning keys and refuses these, so a scanned repo's config file cannot send its source elsewhere ([CONFIG.md](CONFIG.md)).
+Prompts include source code around each finding and go to the server these settings name, so point them at infrastructure you control. The tool does not check where that server runs, and it sends no API key. Amazon Bedrock is the only cloud provider, and only with `LLM_PROVIDER=bedrock`. Where prompts go (`OLLAMA_HOST`, `LLM_BASE_URL`, `LLM_PROVIDER`, `BEDROCK_MODEL`, `BEDROCK_REGION`) is set in the environment only: the `llm:` config section takes tuning keys and refuses these, so a scanned repo's config file cannot send its source elsewhere ([CONFIG.md](CONFIG.md)).
 
 Each Ollama request asks for a JSON reply in the exact shape the agent reads: a JSON Schema in `format` (verdicts with a `confirm`, `false_positive` or `unsure` verdict; hypotheses with an integer `line`). The reply is still checked item by item. An Ollama older than 0.5 rejects a schema with HTTP 400; the agent then asks that host for plain `"json"` for the rest of the process. Requests also send `num_predict: 4096`, so a runaway reply ends before the timeout. Ollama's own counts for each answer (prompt tokens, reply tokens, total time) are logged at `INFO` by the `aws_arch_agent.tools.llm` logger. When the model's context is 8192 tokens or less, the console prints a yellow hint that it is too short for full verdict batches (and that hypotheses were skipped, when they were), naming a longer-context model.
+
+### Amazon Bedrock
+
+`LLM_PROVIDER=bedrock` sends each prompt to the Bedrock [Converse API](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html). It needs the `bedrock` extra (`pip install "aws-arch-agent[bedrock]"`) and AWS credentials that boto3 resolves. A scan without `LLM_PROVIDER=bedrock` never imports boto3 and never calls Bedrock, even with AWS credentials or `AWS_REGION` set. Repo source is sent to Bedrock only when you set it.
+
+```bash
+pip install "aws-arch-agent[bedrock]"
+export LLM_PROVIDER=bedrock BEDROCK_MODEL=us.amazon.ergo-1.0
+aws-arch-agent --repo .
+```
+
+- **Amazon Ergo-1.0.** Call it through a cross-Region inference profile: `us.amazon.ergo-1.0` (US Regions only) or `global.amazon.ergo-1.0` (any commercial Region). The base model ID `amazon.ergo-1.0` cannot be invoked directly. No model is picked for you, so where prompts are processed is always your choice.
+- **Data residency.** Ergo has no EU-only inference profile yet. To keep prompts in the EU, use another Bedrock model with an EU profile, such as an `eu.` Claude or Nova profile. Bedrock offers Zero Data Retention (ZDR) and Zero Operator Access (ZOA) for Ergo.
+- **Reply budget.** A reasoning model such as Ergo thinks before it answers. Keep `BEDROCK_MAX_TOKENS` at `8192` or more, or the reply can end before any text and the call reports `invalid`. `maxTokens` is always sent: without it Bedrock reserves the model's full output quota per request and throttles sooner. Reasoning blocks in the reply are dropped; only its text is read.
+- **Timeouts and retries.** `LLM_TIMEOUT_S` is the read timeout of one attempt; the connect timeout is 10 s. Throttling, transient errors and read timeouts retry up to five attempts in all with boto3's adaptive retry mode, so one stalled call can take up to five times `LLM_TIMEOUT_S` before it reports `fallback`. Lower `LLM_TIMEOUT_S` to bound it.
+- **Concurrency.** Bedrock calls do not take turns: the six V2 pillars call it in parallel. `OLLAMA_CONCURRENCY` does not apply.
+- **Context.** Prompts are not cut to an Ollama context: verdict batches use the full 48,000 characters and hypotheses always fit.
+- **Failures.** A failure reports `fallback` with a fixed reason, never the exception text: `boto3 not installed (install aws-arch-agent[bedrock])`, `no AWS credentials for Bedrock`, `no AWS region configured for Bedrock`, `Bedrock request throttled`, `Bedrock access denied`, `Bedrock rejected the request`, or `Bedrock request failed`.
+
+Minimal IAM policy. A cross-Region profile needs `bedrock:InvokeModel` on the profile and on the foundation model in every Region it routes to:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "bedrock:InvokeModel",
+    "Resource": [
+      "arn:aws:bedrock:*:<account-id>:inference-profile/us.amazon.ergo-1.0",
+      "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0"
+    ]
+  }]
+}
+```
 
 ### Local model selection
 
@@ -146,7 +183,7 @@ Rules decide the findings. The model adds two things, and neither is a finding:
 
 Neither changes the severity, the findings list, the summary, the exit code, `--fail-on`, the baseline, or SARIF. A finding labelled `likely false positive` still fails the build.
 
-**Verdicts.** In V1 a label appears only when `llm.status` is `ok`. That needs every verdict batch to answer, so a connection failure (`fallback`) or a reply that is not JSON (`invalid`) labels nothing, and the findings match a `--no-llm` run. In V2 each pillar is its own call: when some pillars answer and another fails, the verdicts that parsed are kept, `llm.status` is `partial`, and the console prints `LLM: partial (...)`. The hypothesis call runs only when every pillar answered. Calls to Ollama take turns, `OLLAMA_CONCURRENCY` at a time (one by default), and are asked for a JSON reply in a fixed schema. A scan builds one client and reuses its HTTP connections, model and context for every call. A verdict for an unknown finding id is dropped. Each verdict call site judges at most 100 findings (five batches), highest severity first: V1 once, V2 once per pillar (or once in `--llm-mode compact`). Batching stops at the first batch that does not answer. The console line `Verdicts: X of Y findings judged`, also the second line of the Markdown report, shows how many were left without a label. A verdict prompt holds at most 48,000 characters. When a batch is long, each finding gets less evidence and a narrower source window around its line, down to none.
+**Verdicts.** In V1 a label appears only when `llm.status` is `ok`. That needs every verdict batch to answer, so a connection failure (`fallback`) or a reply that is not JSON (`invalid`) labels nothing, and the findings match a `--no-llm` run. In V2 each pillar is its own call: when some pillars answer and another fails, the verdicts that parsed are kept, `llm.status` is `partial`, and the console prints `LLM: partial (...)`. The hypothesis call runs only when every pillar answered. Calls to Ollama take turns, `OLLAMA_CONCURRENCY` at a time (one by default), and are asked for a JSON reply in a fixed schema; self-hosted and Bedrock calls run in parallel. A scan builds one client and reuses its HTTP connections, model and context for every call. A verdict for an unknown finding id is dropped. Each verdict call site judges at most 100 findings (five batches), highest severity first: V1 once, V2 once per pillar (or once in `--llm-mode compact`). Batching stops at the first batch that does not answer. The console line `Verdicts: X of Y findings judged`, also the second line of the Markdown report, shows how many were left without a label. A verdict prompt holds at most 48,000 characters. When a batch is long, each finding gets less evidence and a narrower source window around its line, down to none.
 
 **Hypotheses.** One call after the rules, when the LLM is on and the verdict calls did not fail. The prompt has the rule catalog (ids and titles), the rule ids already reported, and up to 24,000 characters of IaC files with no finding. V2 adds the synth summary. A hypothesis must give `rule_id`, `file`, `line`, and `why`. It is dropped when the rule id is not in the catalog, the file or line was not in the prompt, or a finding is on that file and line. At most 20 are kept. The catalog holds IaC rules only: it leaves out the `REPO-*` checks, which look at the repo (tests, pipeline, runbooks) and never at one IaC file, and the AI-lens rules when the AI lenses are off. A `REPO-*` or AI rule named in `rules.include` stays. That halves the catalog, so a 16k-context model fits it with room for the files. The catalog also leaves out what `rules.include`, `rules.exclude`, and `rules.org` turned off, so a hypothesis cannot name those rules. It is not limited by source, so it can name a rule that this kind of scan does not run: a CDK scan can cite a `CF-*` rule. A rule that already fired in `cdk.out` is left out of the catalog, and a hypothesis naming one is dropped, because such a finding cannot be tied to one source file.
 
