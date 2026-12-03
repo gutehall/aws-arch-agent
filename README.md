@@ -43,7 +43,7 @@ Every flag is in [docs/REFERENCE.md](docs/REFERENCE.md).
 
 ## What it checks
 
-534 static rules and 344 template checks. Template checks run on CloudFormation, Terraform, and synthesised CDK. Full list: [docs/CF_RULES.md](docs/CF_RULES.md). Coverage: [docs/COVERAGE.md](docs/COVERAGE.md).
+534 static rules and 344 template checks. 141 of the 534 CDK rules (26%) have a template check; those run on CloudFormation, Terraform, and synthesised CDK. Full list: [docs/CF_RULES.md](docs/CF_RULES.md). Coverage: [docs/COVERAGE.md](docs/COVERAGE.md).
 
 | Pillar | Rules |
 |--------|------:|
