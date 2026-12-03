@@ -35,8 +35,11 @@ from aws_arch_agent import suppressions
 from aws_arch_agent.rules.tag_policy import TagPolicy, policy_checked, use_tag_policy
 from aws_arch_agent.report.markdown import render_markdown
 from aws_arch_agent.agent.verdicts import apply_verdicts, judge_batches
-from aws_arch_agent.agent.hypotheses import find_hypotheses
+from aws_arch_agent.agent.verdicts import prompt_need as verdict_prompt_need
+from aws_arch_agent.agent.hypotheses import find_hypotheses, hypothesis_catalog
+from aws_arch_agent.agent.hypotheses import prompt_need as hypothesis_prompt_need
 from aws_arch_agent.progress import report
+from aws_arch_agent.tools import llm as llm_tools
 from aws_arch_agent.tools.llm import NO_LLM, LLMClient, LLMResult, aggregate_results
 from aws_arch_agent.tools.files import iter_files, read_text_safe, truncation_notes, walk_files
 from aws_arch_agent.tools.cdk_synth import cdk_manifest_languages, list_templates_from_path
@@ -660,18 +663,33 @@ def analyze_v1(
 
     if use_llm:
         report("Reviewing findings")
-        ctx.llm = _judge(findings, repo_path)
-        titles = active_titles(rules_include, rules_exclude, rules_org)
-        _hypothesize(ctx, rule_findings, repo_path, max_files, titles)
+        llm = LLMClient()  # one client for the scan: one session, one model, one context
+        titles = hypothesis_catalog(
+            active_titles(rules_include, rules_exclude, rules_org), rule_findings, rules_include,
+            ctx.ai_lenses,
+        )
+        files = iac_files(repo_path, ctx.source, max_files)
+        llm.size_context(max(
+            verdict_prompt_need(findings, repo_path),
+            hypothesis_prompt_need(rule_findings, repo_path, files, titles=titles),
+        ))
+        ctx.llm = _judge(llm, findings, repo_path)
+        _hypothesize(llm, ctx, rule_findings, repo_path, files, titles)
+        ctx.llm_context_limit = context_limit(llm)
     else:
         ctx.llm = NO_LLM
     warnings = [*warnings, *suppressions.apply(findings, repo_path)]
     return render_markdown(ctx, findings, warnings=warnings, group_by=group_by), ctx, findings, warnings
 
 
-def _judge(findings: list[Finding], repo_path: Path) -> LLMResult:
+def context_limit(llm: object) -> int | None:
+    """The scan client's context limit once it sent a call; None for a test double."""
+    return llm.used_context_limit() if isinstance(llm, llm_tools.LLMClient) else None
+
+
+def _judge(llm: LLMClient, findings: list[Finding], repo_path: Path) -> LLMResult:
     """Label findings when every batch answered; the report stays rule output either way."""
-    verdicts, results = judge_batches(LLMClient(), findings, repo_path)
+    verdicts, results = judge_batches(llm, findings, repo_path)
     run = aggregate_results(results)
     if run.status == "ok":
         apply_verdicts(findings, verdicts)
@@ -679,18 +697,17 @@ def _judge(findings: list[Finding], repo_path: Path) -> LLMResult:
 
 
 def _hypothesize(
+    llm: LLMClient,
     ctx: RepoContext,
     findings: list[Finding],
     repo_path: Path,
-    max_files: int,
+    files: list[Path],
     titles: dict[str, str] | None = None,
 ) -> None:
     """Ask about the files with no finding. The outcome goes in ctx.hypothesis_llm, not ctx.llm."""
     if ctx.llm.status not in ("ok", "skipped"):  # a model that did not answer gets no second wait
         return
-    ctx.hypotheses, result = find_hypotheses(
-        LLMClient(), findings, repo_path, iac_files(repo_path, ctx.source, max_files), titles=titles
-    )
+    ctx.hypotheses, result = find_hypotheses(llm, findings, repo_path, files, titles=titles)
     ctx.hypothesis_llm = aggregate_results([result] if result else [])
 
 

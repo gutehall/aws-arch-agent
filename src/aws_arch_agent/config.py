@@ -14,6 +14,7 @@ from aws_arch_agent.rules.estimates import SIZES
 from aws_arch_agent.rules.tag_policy import TagPolicy
 from aws_arch_agent.rules.themes import THEMES
 from aws_arch_agent.rules.themes import parse as parse_themes
+from aws_arch_agent.tools.llm import LLMSettings
 
 SeverityThreshold = Literal["high", "medium", "low", "none"]
 OutputFormat = Literal["markdown", "json", "sarif", "html", "codequality", "asff"]
@@ -276,6 +277,63 @@ def budget_from(value: Any) -> dict[str, float]:
     return {str(k): _number(v, f"budget.{k}") for k, v in value.items() if v is not None}
 
 
+_LLM_KEYS = ("think", "num_ctx", "timeout_s", "keep_alive", "concurrency")
+# Where prompts go is env-only: a config file in a scanned repo must not send its source to
+# a server the repo names.
+_LLM_ROUTING_KEYS = ("host", "base_url", "provider", "model", "ollama_host", "llm_base_url", "llm_provider")
+
+
+def _positive_int(value: Any, key: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"{key} must be a whole number above zero, got {value!r}")
+    return value
+
+
+def llm_from(value: Any) -> LLMSettings:
+    """config llm: tuning only (think, num_ctx, timeout_s, keep_alive, concurrency).
+
+    Env vars win over these. Routing keys are refused, so an untrusted repo's config cannot
+    redirect the prompts that carry its source: OLLAMA_HOST, LLM_BASE_URL and LLM_PROVIDER
+    are set in the environment only.
+    """
+    if value is None:
+        return LLMSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"llm must be a mapping with {', '.join(_LLM_KEYS)}")
+    keys = set(map(str, value))
+    routing = sorted(k for k in keys if k.lower() in _LLM_ROUTING_KEYS)
+    if routing:
+        raise ConfigError(
+            f"llm: {', '.join(routing)} cannot be set in a config file; set OLLAMA_HOST, "
+            "OLLAMA_MODEL, LLM_BASE_URL, LLM_MODEL or LLM_PROVIDER in the environment"
+        )
+    unknown = sorted(keys - set(_LLM_KEYS))
+    if unknown:
+        raise ConfigError(f"llm: unknown key(s) {', '.join(unknown)}; allowed: {', '.join(_LLM_KEYS)}")
+    think: bool | None = None
+    if "think" in value:
+        raw = value["think"]
+        if isinstance(raw, str) and raw.strip().lower() == "auto":
+            think = None
+        elif isinstance(raw, bool):
+            think = raw
+        else:
+            raise ConfigError(f"llm.think must be true, false or auto, got {raw!r}")
+    keep_alive = value.get("keep_alive")
+    if keep_alive is not None:
+        if isinstance(keep_alive, bool) or not isinstance(keep_alive, (str, int)) or not str(keep_alive).strip():
+            raise ConfigError(f"llm.keep_alive must be a duration such as 10m, got {keep_alive!r}")
+        keep_alive = str(keep_alive).strip()
+    timeout = value.get("timeout_s")
+    return LLMSettings(
+        think=think,
+        num_ctx=_positive_int(value["num_ctx"], "llm.num_ctx") if "num_ctx" in value else None,
+        timeout_s=_number(timeout, "llm.timeout_s", positive=True) if timeout is not None else None,
+        keep_alive=keep_alive,
+        concurrency=_positive_int(value["concurrency"], "llm.concurrency") if "concurrency" in value else None,
+    )
+
+
 def cost_increase(value: str) -> tuple[float | None, float | None]:
     """--max-cost-increase: "50" (USD a month) or "10%" -> (usd, percent)."""
     text = value.strip()
@@ -513,6 +571,7 @@ def load_config(
         ),
         synth_apps=resolved_apps or None,
         synth_stacks=resolved_stacks or None,
+        llm=llm_from(file_cfg.get("llm")),
     )
 
 
@@ -552,6 +611,7 @@ class RunConfig:
         "budget_max_increase_percent",
         "synth_apps",
         "synth_stacks",
+        "llm",
     )
 
     def __init__(
@@ -589,6 +649,7 @@ class RunConfig:
         budget_max_increase_percent: float | None = None,
         synth_apps: list[str] | None = None,
         synth_stacks: list[str] | None = None,
+        llm: LLMSettings | None = None,
     ):
         self.format = format
         self.fail_on = fail_on
@@ -622,3 +683,4 @@ class RunConfig:
         self.budget_max_increase_percent = budget_max_increase_percent  # budget.max_increase_percent
         self.synth_apps = synth_apps  # config synth.apps / --synth-app: CDK app dirs; None: the repo root
         self.synth_stacks = synth_stacks  # config synth.stacks: stack ids passed to cdk synth
+        self.llm = llm or LLMSettings()  # config llm: tuning only; env vars win

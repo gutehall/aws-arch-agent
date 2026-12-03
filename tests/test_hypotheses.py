@@ -69,6 +69,9 @@ class FakeLLM:
     def prompt_chars(self, cap: int) -> int:
         return cap
 
+    def size_context(self, prompt_chars: int) -> None:
+        pass
+
     def polish(self, prompt: str, system: str = "", json_reply: bool = False) -> LLMResult:
         self.calls.append((prompt, system))
         return self.reply(prompt, system)
@@ -547,7 +550,7 @@ def test_a_connection_failure_is_fallback_and_not_rendered_as_a_verdict(
 ) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setattr(v2_graph, "_pillar_cache", {})
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=requests.ConnectionError("down")):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=requests.ConnectionError("down")):
         report, ctx, findings, _ = _analyze(mode, repo)
     assert ctx.llm.status == "fallback"
     assert findings and not any(f.verdict for f in findings)
@@ -895,3 +898,77 @@ def test_v2_templates_path_keeps_a_template_the_threshold_hid_out_of_the_prompt(
     prompt = fake.asked(HYPOTHESIS_SYSTEM)[0]
     assert "File: infra/loud.yaml" not in prompt
     assert "File: infra/quiet.yaml" in prompt
+
+
+# The hypothesis catalog: IaC rules only
+
+
+def _pruned(**kwargs) -> dict[str, str]:
+    from aws_arch_agent.agent.hypotheses import hypothesis_catalog
+
+    return hypothesis_catalog(catalog_titles(), kwargs.pop("findings", []), **kwargs)
+
+
+def test_the_catalog_leaves_out_repo_checks_and_inactive_ai_rules() -> None:
+    titles = _pruned()
+    assert not any(rule_id.startswith("REPO-") for rule_id in titles)
+    assert "CF-BEDROCK-001" not in titles and "CF-S3-001" in titles and RULE in titles
+    assert "CF-BEDROCK-001" in _pruned(ai_active=True)
+    assert not any(rule_id.startswith("REPO-") for rule_id in _pruned(ai_active=True))
+
+
+def test_rules_include_keeps_a_named_repo_or_ai_rule() -> None:
+    titles = _pruned(rules_include=["REPO-001", "CF-BEDROCK-001"])
+    assert {"REPO-001", "CF-BEDROCK-001"} <= set(titles)
+    assert "REPO-002" not in titles
+
+
+def test_a_rule_fired_in_synth_output_is_not_offered() -> None:
+    fired = Finding(id="CF-S3-001", title="t", severity="High", category="Security",
+                    file="cdk.out/Stack.template.json", recommendation="r")
+    assert "CF-S3-001" not in _pruned(findings=[fired])
+
+
+def test_the_pruned_catalog_fits_a_16k_model_but_not_an_8k_one(tmp_path: Path) -> None:
+    repo = _big_repo(tmp_path)
+    titles = _pruned()
+    files = sorted((repo / "lib").glob("*.ts"))
+    assert len(compact_catalog(titles)) < len(compact_catalog()) * 0.6
+    short = _Budget((8192 - 2048) * 7 // 2)
+    assert find_hypotheses(short, [], repo, files, titles=titles)[1].reason == TOO_SHORT_REASON
+    long = _Budget((16384 - 4096) * 7 // 2)
+    hypotheses, result = find_hypotheses(long, [], repo, files, titles=titles)
+    assert result is not None and result.status == "ok" and len(long.asked(HYPOTHESIS_SYSTEM)) == 1
+
+
+@pytest.mark.parametrize("mode", ["v1", "v2"])
+def test_a_scan_builds_one_client_and_sizes_it_once(
+    mode: str, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeLLM(_answering([]))
+    built: list[FakeLLM] = []
+    sized: list[int] = []
+
+    def build() -> FakeLLM:
+        built.append(fake)
+        return fake
+
+    def size(chars: int) -> None:
+        assert fake.calls == [], "sized after a call"
+        sized.append(chars)
+
+    fake.size_context = size  # type: ignore[method-assign]
+    monkeypatch.setattr(v1, "LLMClient", build)
+    monkeypatch.setattr(v2_graph, "LLMClient", build)
+    monkeypatch.setattr(v2_graph, "_pillar_cache", {})
+    _analyze(mode, repo)
+    assert len(built) == 1 and len(sized) == 1 and sized[0] > 0
+    assert fake.asked(HYPOTHESIS_SYSTEM)
+
+
+@pytest.mark.parametrize("mode", ["v1", "v2"])
+def test_the_scan_catalog_has_no_repo_checks(mode: str, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _use(monkeypatch, _answering([]))
+    _analyze(mode, repo)
+    [prompt] = fake.asked(HYPOTHESIS_SYSTEM)
+    assert "\nREPO-001:" not in prompt and f"\n{RULE}:" in prompt

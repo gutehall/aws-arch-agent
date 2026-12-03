@@ -113,3 +113,6 @@ class RepoContext(BaseModel):
     rules_run: List[str] | None = Field(default=None, exclude=True)
     # Whether the scan is of an AI workload (rules/ai_gate.py). The lens answers show only then.
     ai_lenses: bool = Field(default=False, exclude=True)
+    # The most context, in tokens, the scan's Ollama model could get, when a call was sent.
+    # The console hints at a longer-context model when it is 8192 or less.
+    llm_context_limit: int | None = Field(default=None, exclude=True)

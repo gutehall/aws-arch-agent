@@ -42,6 +42,9 @@ def _no_local_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     no_local_ollama.real = llm.local_ollama_models  # type: ignore[attr-defined]  # for the probe's own test
     monkeypatch.setattr(llm, "local_ollama_models", no_local_ollama)
     monkeypatch.setattr(cli, "_synth_available", lambda: False)
+    llm.clear_model_info()  # /api/show answers are cached per process
+    for name in ("OLLAMA_CONCURRENCY", "OLLAMA_THINK", "OLLAMA_TEMPERATURE", "OLLAMA_KEEP_ALIVE", "OLLAMA_NUM_CTX"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

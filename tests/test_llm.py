@@ -20,7 +20,7 @@ from aws_arch_agent.tools.llm import (
 def test_no_server_configured_makes_no_call(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in CONFIG_VARS:
         monkeypatch.delenv(name, raising=False)
-    with patch("aws_arch_agent.tools.llm.requests.post") as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post") as post:
         result = LLMClient().polish("the prompt", "system")
     post.assert_not_called()
     assert (result.status, result.text, result.reason) == ("skipped", "the prompt", NOT_CONFIGURED)
@@ -40,7 +40,7 @@ def test_a_configured_server_is_called(monkeypatch: pytest.MonkeyPatch, name: st
     client = LLMClient()
     if name == "LLM_BASE_URL":
         client.provider = "selfhosted"
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=reply) as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=reply) as post:
         result = client.polish("p", "s")
     # Ollama is also asked once for the model's context length (/api/show).
     assert [c for c in post.call_args_list if not c.args[0].endswith("/api/show")] == [post.call_args]
@@ -51,7 +51,7 @@ def test_ollama_fallback_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_HOST", "http://localhost:11434")
     client = LLMClient()
     client.provider = "ollama"
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=ConnectionError("down")):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=ConnectionError("down")):
         result = client.polish("original markdown", "system")
     assert result.text == "original markdown"
     assert result.status == "fallback"
@@ -76,7 +76,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, provider: str) -> LLMClient:
 def test_ollama_success_reports_provider_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "ollama")
     reply = _ollama_reply({"message": {"content": "polished"}})
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=reply):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=reply):
         result = client.polish("prompt", "system")
     assert (result.text, result.status, result.provider, result.model, result.reason) == (
         "polished", "ok", "ollama", "llama3:8b", None,
@@ -89,7 +89,7 @@ def test_other_providers_are_refused_without_a_call(
     monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
     client = _client(monkeypatch, provider)
-    with patch("aws_arch_agent.tools.llm.requests.post") as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post") as post:
         result = client.polish("prompt", "system")
     post.assert_not_called()
     assert (result.status, result.text) == ("fallback", "prompt")
@@ -108,7 +108,7 @@ def test_failure_reason_holds_no_exception_text(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("OLLAMA_HOST", "http://secret-host:1")
     client = _client(monkeypatch, "ollama")
     error = requests.ConnectionError("http://secret-host:1 refused key=abc")
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=error):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=error):
         result = client.polish("prompt", "system")
     assert result.reason == "Ollama request failed"
     assert "secret-host" not in result.line
@@ -123,7 +123,7 @@ def test_failure_reason_holds_no_exception_text(monkeypatch: pytest.MonkeyPatch)
 ])
 def test_ollama_empty_reply_is_invalid(monkeypatch: pytest.MonkeyPatch, body: dict) -> None:
     client = _client(monkeypatch, "ollama")
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=_ollama_reply(body)):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_ollama_reply(body)):
         result = client.polish("prompt", "system")
     assert result.status == "invalid"
     assert result.text == "prompt"
@@ -137,7 +137,7 @@ def _selfhosted_reply(content: object) -> MagicMock:
 def test_selfhosted_success_reports_provider_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "selfhosted")
     with patch(
-        "aws_arch_agent.tools.llm.requests.post", return_value=_selfhosted_reply("answer")
+        "aws_arch_agent.tools.llm.requests.Session.post", return_value=_selfhosted_reply("answer")
     ) as post:
         result = client.polish("prompt", "system")
     assert (result.text, result.status) == ("answer", "ok")
@@ -161,7 +161,7 @@ def test_selfhosted_settings_are_required(
     monkeypatch.setenv("LLM_BASE_URL", "http://models.internal:8000/v1")
     monkeypatch.setenv("LLM_MODEL", "qwen")
     monkeypatch.delenv(variable)
-    with patch("aws_arch_agent.tools.llm.requests.post") as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post") as post:
         result = LLMClient().polish("prompt", "system")
     post.assert_not_called()
     assert (result.status, result.reason, result.text) == ("fallback", reason, "prompt")
@@ -169,10 +169,10 @@ def test_selfhosted_settings_are_required(
 
 def test_selfhosted_failure_and_empty_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "selfhosted")
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=ConnectionError("down")):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=ConnectionError("down")):
         failed = client.polish("prompt", "system")
     assert (failed.status, failed.reason) == ("fallback", "Self-hosted LLM request failed")
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=_selfhosted_reply(None)):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_selfhosted_reply(None)):
         empty = client.polish("prompt", "system")
     assert (empty.status, empty.text) == ("invalid", "prompt")
     assert empty.reason == "Self-hosted LLM returned an empty reply"
@@ -216,7 +216,7 @@ def test_to_dict_leaves_the_text_out() -> None:
 
 def _sent_num_ctx(client: LLMClient) -> int:
     reply = _ollama_reply({"message": {"content": "ok"}})
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=reply) as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=reply) as post:
         client.polish("prompt", "system")
     return post.call_args.kwargs["json"]["options"]["num_ctx"]
 
@@ -256,7 +256,7 @@ def test_ollama_calls_take_turns(monkeypatch: pytest.MonkeyPatch) -> None:
             open_calls -= 1
         return _ollama_reply({"message": {"content": "ok"}})
 
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=post):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=post):
         threads = [threading.Thread(target=client.polish, args=("p", "s")) for _ in range(6)]
         for t in threads:
             t.start()
@@ -271,7 +271,7 @@ def test_the_progress_line_names_the_call_in_flight(monkeypatch: pytest.MonkeyPa
     client = _client(monkeypatch, "ollama")
     seen: list[str] = []
     monkeypatch.setattr(llm, "report", lambda line: seen.append(line))
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=_ollama_reply({"message": {"content": "ok"}})):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_ollama_reply({"message": {"content": "ok"}})):
         with llm.activity("Reviewing Security"):
             client.polish("p", "s")
         client.polish("p", "s")  # no activity: nothing printed
@@ -287,14 +287,14 @@ def test_timeout_defaults_to_300_and_can_be_set(
         monkeypatch.delenv("LLM_TIMEOUT_S", raising=False)
     else:
         monkeypatch.setenv("LLM_TIMEOUT_S", value)
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=_ollama_reply({"message": {"content": "ok"}})) as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_ollama_reply({"message": {"content": "ok"}})) as post:
         client.polish("p", "s")
     assert post.call_args.kwargs["timeout"] == expected
 
 
 def test_json_reply_asks_ollama_for_json(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "ollama")
-    with patch("aws_arch_agent.tools.llm.requests.post", return_value=_ollama_reply({"message": {"content": "{}"}})) as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_ollama_reply({"message": {"content": "{}"}})) as post:
         client.polish("p", "s", json_reply=True)
         assert post.call_args.kwargs["json"]["format"] == "json"
         client.polish("p", "s")
@@ -326,7 +326,7 @@ def _ollama_with_context(trained: int | None):
 def test_ollama_context_is_capped_at_the_trained_length(monkeypatch: pytest.MonkeyPatch) -> None:
     # llama3:8b: Ollama runs 8192 whatever num_ctx asks, and cuts a longer prompt from the middle.
     client = _client(monkeypatch, "ollama")
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=_ollama_with_context(8192)) as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_ollama_with_context(8192)) as post:
         client.polish("text", system="s")
         assert client.prompt_chars(48_000) == (8192 - 2048) * 7 // 2
     chat = [c for c in post.call_args_list if c.args[0].endswith("/api/chat")]
@@ -337,20 +337,243 @@ def test_ollama_context_is_capped_at_the_trained_length(monkeypatch: pytest.Monk
 @pytest.mark.parametrize("trained", [None, 131072])
 def test_a_long_or_unknown_context_keeps_the_full_prompt(monkeypatch: pytest.MonkeyPatch, trained) -> None:
     client = _client(monkeypatch, "ollama")
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=_ollama_with_context(trained)):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_ollama_with_context(trained)):
         assert client.context_tokens() == DEFAULT_OLLAMA_NUM_CTX
         assert client.prompt_chars(48_000) == 48_000
 
 
 def test_a_selfhosted_server_keeps_the_full_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    with patch("aws_arch_agent.tools.llm.requests.post") as post:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post") as post:
         assert _client(monkeypatch, "selfhosted").prompt_chars(48_000) == 48_000
     post.assert_not_called()
 
 
 def test_a_failed_context_lookup_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "ollama")
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=requests.Timeout("slow")):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=requests.Timeout("slow")):
         assert client.context_tokens() == DEFAULT_OLLAMA_NUM_CTX
-    with patch("aws_arch_agent.tools.llm.requests.post", side_effect=_ollama_with_context(8192)):
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_ollama_with_context(8192)):
         assert client.context_tokens() == 8192
+
+
+def _show_and_chat(capabilities: list[str] | None = None, trained: int = 32768, chat_status: int = 200):
+    """Session.post for an Ollama whose model has these /api/show capabilities."""
+    def post(url: str, **kwargs):
+        if url.endswith("/api/show"):
+            body = {"model_info": {"qwen3.context_length": trained}}
+            if capabilities is not None:
+                body["capabilities"] = capabilities
+            return _ollama_reply(body)
+        reply = _ollama_reply({"message": {"content": "{}"}, "prompt_eval_count": 10, "eval_count": 2,
+                               "total_duration": 1_500_000_000})
+        reply.status_code = chat_status
+        return reply
+    return post
+
+
+def _chats(post: MagicMock) -> list:
+    return [c for c in post.call_args_list if c.args[0].endswith("/api/chat")]
+
+
+def test_model_info_is_cached_per_host_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as post:
+        for _ in range(3):
+            client = _client(monkeypatch, "ollama")  # a new client per pillar still asks once
+            client.polish("p", "s")
+            client.prompt_chars(48_000)
+        shows = [c for c in post.call_args_list if c.args[0].endswith("/api/show")]
+        assert len(shows) == 1
+        monkeypatch.setenv("OLLAMA_MODEL", "qwen3:4b")
+        LLMClient().polish("p", "s")
+        assert sum(c.args[0].endswith("/api/show") for c in post.call_args_list) == 2
+
+
+def test_a_client_reuses_one_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+    sessions: set[int] = set()
+
+    def post(self, url: str, **kwargs):  # autospec passes the session
+        sessions.add(id(self))
+        return _show_and_chat(["completion"])(url, **kwargs)
+
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", autospec=True, side_effect=post):
+        client.polish("p", "s")
+        client.polish("p", "s")
+    assert sessions == {id(client.session)}
+    assert client.session.get_adapter("http://localhost:11434")._pool_maxsize == 1
+
+
+@pytest.mark.parametrize("value, expected", [(None, 1), ("3", 3), ("0", 1), ("-2", 1), ("many", 1)])
+def test_concurrency_comes_from_the_env(monkeypatch: pytest.MonkeyPatch, value, expected) -> None:
+    if value is not None:
+        monkeypatch.setenv("OLLAMA_CONCURRENCY", value)
+    client = _client(monkeypatch, "ollama")
+    assert client.concurrency == expected
+    assert client.session.get_adapter("http://x")._pool_maxsize == expected
+
+
+def test_ollama_concurrency_allows_parallel_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("OLLAMA_CONCURRENCY", "2")
+    client = _client(monkeypatch, "ollama")
+    open_calls, most = 0, 0
+    guard = threading.Lock()
+
+    def post(url: str, **_k: object) -> MagicMock:
+        nonlocal open_calls, most
+        if url.endswith("/api/show"):
+            return _ollama_reply({})
+        with guard:
+            open_calls += 1
+            most = max(most, open_calls)
+        time.sleep(0.05)
+        with guard:
+            open_calls -= 1
+        return _ollama_reply({"message": {"content": "ok"}})
+
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=post):
+        threads = [threading.Thread(target=client.polish, args=("p", "s")) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert most == 2
+
+
+SCHEMA = {"type": "object", "required": ["verdicts"], "properties": {"verdicts": {"type": "array"}}}
+
+
+def test_a_schema_is_sent_as_the_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as post:
+        result = client.polish("p", "s", json_reply=SCHEMA)
+    assert result.status == "ok"
+    assert _chats(post)[-1].kwargs["json"]["format"] == SCHEMA
+
+
+def test_an_old_ollama_gets_plain_json_after_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+    statuses = iter([400, 200, 200])
+
+    def post(url: str, **kwargs):
+        if url.endswith("/api/show"):
+            return _ollama_reply({})
+        reply = _ollama_reply({"message": {"content": "{}"}})
+        reply.status_code = next(statuses)
+        return reply
+
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=post) as post_mock:
+        assert client.polish("p", "s", json_reply=SCHEMA).status == "ok"
+        assert [c.kwargs["json"]["format"] for c in _chats(post_mock)] == [SCHEMA, "json"]
+        client.polish("p", "s", json_reply=SCHEMA)  # remembered for this host
+        assert _chats(post_mock)[-1].kwargs["json"]["format"] == "json"
+
+
+@pytest.mark.parametrize("capabilities, env, expected", [
+    (["completion", "thinking"], None, False),
+    (["completion", "thinking"], "true", True),
+    (["completion", "thinking"], "auto", False),
+    (["completion"], "true", "absent"),  # a model that cannot think is never asked to
+    (None, None, "absent"),  # an Ollama that does not report capabilities
+])
+def test_thinking_is_off_by_default(monkeypatch: pytest.MonkeyPatch, capabilities, env, expected) -> None:
+    if env is not None:
+        monkeypatch.setenv("OLLAMA_THINK", env)
+    client = _client(monkeypatch, "ollama")
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(capabilities)) as post:
+        client.polish("p", "s", json_reply=True)
+    payload = _chats(post)[-1].kwargs["json"]
+    assert payload.get("think", "absent") == expected
+
+
+@pytest.mark.parametrize("temperature, expected", [(None, 0.0), ("0.3", 0.3), ("hot", 0.0), ("9", 0.0)])
+def test_sampling_is_deterministic_and_bounded(monkeypatch: pytest.MonkeyPatch, temperature, expected) -> None:
+    if temperature is not None:
+        monkeypatch.setenv("OLLAMA_TEMPERATURE", temperature)
+    client = _client(monkeypatch, "ollama")
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as post:
+        client.polish("p", "s")
+    payload = _chats(post)[-1].kwargs["json"]
+    assert payload["options"]["temperature"] == expected
+    assert payload["options"]["num_predict"] == 4096
+    assert payload["keep_alive"] == "10m"
+
+
+def test_keep_alive_can_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_KEEP_ALIVE", "-1")
+    client = _client(monkeypatch, "ollama")
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as post:
+        client.polish("p", "s")
+    assert _chats(post)[-1].kwargs["json"]["keep_alive"] == -1  # a bare number is seconds to Ollama
+
+
+def test_selfhosted_sampling_is_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "selfhosted")
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_selfhosted_reply("a")) as post:
+        client.polish("p", "s")
+    assert post.call_args.kwargs["json"]["temperature"] == 0
+
+
+def test_ollama_timing_is_logged(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    client = _client(monkeypatch, "ollama")
+    with caplog.at_level("INFO", logger="aws_arch_agent.tools.llm"):
+        with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])):
+            client.polish("p", "s")
+    assert "Ollama llama3:8b: 10 prompt tokens, 2 reply tokens, 1.5s" in caplog.text
+
+
+@pytest.mark.parametrize("prompt_chars, expected", [
+    (1_000, 8192), (21_504, 8192), (21_505, 16384), (43_008, 16384), (60_000, 24576), (500_000, 32768),
+])
+def test_a_scan_picks_one_context_bucket(monkeypatch: pytest.MonkeyPatch, prompt_chars, expected) -> None:
+    client = _client(monkeypatch, "ollama")
+    client.size_context(prompt_chars)
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"], 131072)) as post:
+        client.polish("p", "s")
+        client.polish("p", "s")
+    assert {c.kwargs["json"]["options"]["num_ctx"] for c in _chats(post)} == {expected}
+
+
+def test_a_scan_context_is_capped_at_the_trained_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+    client.size_context(60_000)
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"], 8192)):
+        assert client.context_tokens() == 8192
+
+
+def test_an_explicit_context_is_not_resized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "12000")
+    client = _client(monkeypatch, "ollama")
+    client.size_context(1_000)
+    assert _sent_num_ctx(client) == 12000
+
+
+def test_a_failing_show_is_asked_once_per_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+
+    def post(url: str, **kwargs):
+        if url.endswith("/api/show"):
+            raise requests.Timeout("slow")
+        return _ollama_reply({"message": {"content": "ok"}})
+
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=post) as post_mock:
+        client.polish("p", "s")
+    assert sum(c.args[0].endswith("/api/show") for c in post_mock.call_args_list) == 1
+
+
+def test_a_400_unrelated_to_the_schema_does_not_drop_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "ollama")
+
+    def post(url: str, **kwargs):
+        reply = _ollama_reply({})
+        reply.status_code = 200 if url.endswith("/api/show") else 400
+        reply.raise_for_status.side_effect = None if url.endswith("/api/show") else requests.HTTPError("400")
+        return reply
+
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=post):
+        assert client.polish("p", "s", json_reply=SCHEMA).status == "fallback"
+    with patch("aws_arch_agent.tools.llm.requests.Session.post", side_effect=_show_and_chat(["completion"])) as ok:
+        client.polish("p", "s", json_reply=SCHEMA)
+    assert _chats(ok)[-1].kwargs["json"]["format"] == SCHEMA

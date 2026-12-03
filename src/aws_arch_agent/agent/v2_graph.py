@@ -9,13 +9,17 @@ from typing import Annotated, Literal, TypedDict, List
 
 from aws_arch_agent import suppressions
 from aws_arch_agent.models import Finding, Hypothesis, IacSource, RepoContext, Verdict
-from aws_arch_agent.agent.hypotheses import find_hypotheses
+from aws_arch_agent.agent.hypotheses import find_hypotheses, hypothesis_catalog
+from aws_arch_agent.agent.hypotheses import prompt_need as hypothesis_prompt_need
 from aws_arch_agent.agent.verdicts import (
+    MAX_REFERENCE_CHARS,
     VerdictCache,
     apply_verdicts,
     judge_batches,
 )
+from aws_arch_agent.agent.verdicts import prompt_need as verdict_prompt_need
 from aws_arch_agent.agent.v1 import (
+    context_limit,
     ORG_RULE_IDS,
     _collect_findings,
     _filter_rules,
@@ -72,6 +76,7 @@ class State(TypedDict, total=False):
     rule_warnings: List[str]
     use_llm: bool
     llm_mode: str
+    llm: LLMClient  # one client for the scan: one session, one model, one context
     rules_include: List[str] | None
     rules_exclude: List[str] | None
     rules_exclude_paths: dict[str, List[str]] | None
@@ -290,6 +295,50 @@ def _note(warnings: list[str], message: str) -> None:
 
 
 def node_synth(state: State) -> State:
+    """Synth and the template checks, then the scan's one LLM context, now that every
+    finding and the AI gate are known."""
+    out = _synth(state)
+    if state.get("use_llm", True) and "llm" in state:  # the scan's client, from analyze_v2
+        _size_llm({**state, **out})
+    return out
+
+
+def _llm(state: State) -> LLMClient:
+    """The scan's client. analyze_v2 puts one in the state; a node run alone builds its own."""
+    return state.get("llm") or LLMClient()
+
+
+def _hypothesis_titles(state: State) -> dict[str, str]:
+    return hypothesis_catalog(
+        active_titles(state.get("rules_include"), state.get("rules_exclude"), bool(state.get("rules_org"))),
+        _hypothesis_findings(state),
+        state.get("rules_include"),
+        ai_gate.active(),
+    )
+
+
+def _hypothesis_findings(state: State) -> List[Finding]:
+    return [*state.get("raw_findings", []), *(state.get("unfiltered_findings") or [])]
+
+
+def _size_llm(state: State) -> None:
+    """Size the context once, for the longest prompt the scan will send, before any call.
+    The pillars run in parallel, so no call of theirs can do it."""
+    repo_path = Path(state["repo_path"])
+    reference = MAX_REFERENCE_CHARS if state.get("rag") is not None else 0
+    state["llm"].size_context(max(
+        verdict_prompt_need(state.get("raw_findings", []), repo_path) + reference,
+        hypothesis_prompt_need(
+            _hypothesis_findings(state),
+            repo_path,
+            iac_files(repo_path, state["ctx"].source, state.get("max_files", 400)),
+            synth_summary=state.get("synth_summary", ""),
+            titles=_hypothesis_titles(state),
+        ),
+    ))
+
+
+def _synth(state: State) -> State:
     repo_path = Path(state["repo_path"])
     ctx = state.get("ctx")
     templates_path = state.get("templates_path") or ""
@@ -469,7 +518,7 @@ def _pillar_node(role: str, state_key: str):
             # With an LLM the block goes in the verdict prompt, and these notes reach the report.
             notes = f"## {role}\n\n{snippet}\n{'' if use_llm else rag_block}\n"
         else:
-            llm = LLMClient()
+            llm = _llm(state)
             # The pillars run in parallel but their calls take turns, so the line is printed
             # when this pillar's call starts, not when the node does.
             with activity(f"Reviewing {role}"):
@@ -523,9 +572,8 @@ def node_merge(state: State) -> State:
         report("Merging review")
         out: State = {"merged_notes": _joined_notes(state)}
         if llm_mode == "compact" and findings:
-            llm = LLMClient()
             verdicts, results = judge_batches(
-                llm, findings, Path(state["repo_path"]), reference=_rag_block(state)
+                _llm(state), findings, Path(state["repo_path"]), reference=_rag_block(state)
             )
             out["llm_results"] = results
             out["verdicts"] = verdicts
@@ -545,14 +593,12 @@ def node_hypotheses(state: State) -> State:
         return {}
     repo_path = Path(state["repo_path"])
     hypotheses, result = find_hypotheses(
-        LLMClient(),
-        [*state.get("raw_findings", []), *(state.get("unfiltered_findings") or [])],
+        _llm(state),
+        _hypothesis_findings(state),
         repo_path,
         iac_files(repo_path, state["ctx"].source, state.get("max_files", 400)),
         synth_summary=state.get("synth_summary", ""),
-        titles=active_titles(
-            state.get("rules_include"), state.get("rules_exclude"), bool(state.get("rules_org"))
-        ),
+        titles=_hypothesis_titles(state),
     )
     out: State = {"hypotheses": hypotheses}
     if result is not None:
@@ -732,6 +778,7 @@ def analyze_v2(
         "max_files": max_files,
         "use_llm": use_llm,
         "llm_mode": llm_mode,
+        "llm": LLMClient(),  # building a client probes nothing
         "rules_include": rules_include if rules_include else None,
         "rules_exclude": rules_exclude if rules_exclude else None,
         "rules_exclude_paths": rules_exclude_paths if rules_exclude_paths else None,
@@ -771,5 +818,7 @@ def analyze_v2(
     if ctx is None:
         ctx = RepoContext(repo_path=str(repo_path), language="unknown")
     ctx.llm = aggregate_results(out.get("llm_results") or [], allow_partial=True) if use_llm else NO_LLM
+    if use_llm:
+        ctx.llm_context_limit = context_limit(initial["llm"])
     ctx.hypothesis_llm = aggregate_results([out["hypothesis_result"]] if "hypothesis_result" in out else [])
     return report, ctx, findings, warnings
