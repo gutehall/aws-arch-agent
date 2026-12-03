@@ -15,7 +15,7 @@ Thanks for your interest in contributing. This document covers local setup, runn
 
 2. **Optional: a self-hosted LLM**
 
-   Run Ollama, or set `LLM_PROVIDER`, `LLM_BASE_URL`, and `LLM_MODEL` for an OpenAI-compatible server. Cloud LLM providers are not supported.
+   Run Ollama, or set `LLM_PROVIDER`, `LLM_BASE_URL`, and `LLM_MODEL` for an OpenAI-compatible server. Amazon Bedrock (`LLM_PROVIDER=bedrock`, with the `bedrock` extra) is the only cloud provider, and only when opted in.
 
 3. **External tools**
 

@@ -280,7 +280,10 @@ def budget_from(value: Any) -> dict[str, float]:
 _LLM_KEYS = ("think", "num_ctx", "timeout_s", "keep_alive", "concurrency")
 # Where prompts go is env-only: a config file in a scanned repo must not send its source to
 # a server the repo names.
-_LLM_ROUTING_KEYS = ("host", "base_url", "provider", "model", "ollama_host", "llm_base_url", "llm_provider")
+_LLM_ROUTING_KEYS = (
+    "host", "base_url", "provider", "model", "ollama_host", "llm_base_url", "llm_provider",
+    "region", "bedrock_model", "bedrock_region",
+)
 
 
 def _positive_int(value: Any, key: str) -> int:
@@ -293,8 +296,8 @@ def llm_from(value: Any) -> LLMSettings:
     """config llm: tuning only (think, num_ctx, timeout_s, keep_alive, concurrency).
 
     Env vars win over these. Routing keys are refused, so an untrusted repo's config cannot
-    redirect the prompts that carry its source: OLLAMA_HOST, LLM_BASE_URL and LLM_PROVIDER
-    are set in the environment only.
+    redirect the prompts that carry its source: OLLAMA_HOST, LLM_BASE_URL, LLM_PROVIDER,
+    BEDROCK_MODEL and BEDROCK_REGION are set in the environment only.
     """
     if value is None:
         return LLMSettings()
@@ -305,7 +308,8 @@ def llm_from(value: Any) -> LLMSettings:
     if routing:
         raise ConfigError(
             f"llm: {', '.join(routing)} cannot be set in a config file; set OLLAMA_HOST, "
-            "OLLAMA_MODEL, LLM_BASE_URL, LLM_MODEL or LLM_PROVIDER in the environment"
+            "OLLAMA_MODEL, LLM_BASE_URL, LLM_MODEL, LLM_PROVIDER, BEDROCK_MODEL or BEDROCK_REGION "
+            "in the environment"
         )
     unknown = sorted(keys - set(_LLM_KEYS))
     if unknown:

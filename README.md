@@ -2,7 +2,7 @@
 
 Local-first AWS architecture review for **CDK** (TypeScript, Python, Java, Go and C#), **CloudFormation**, and **Terraform**. It reports security, reliability, operational excellence, performance, cost, and sustainability issues mapped to the AWS Well-Architected Framework. A workload that uses Bedrock, SageMaker, or AgentCore also gets the four AI lenses.
 
-A scan needs no AWS credentials. Price lookups are the only network calls, unless you pass `--live-account` or point the optional LLM at a server you run. `--pricing-source off` skips prices. `--no-llm` skips the model. If the model does not answer, the findings stay as the rules wrote them.
+A scan needs no AWS credentials. Price lookups are the only network calls, unless you pass `--live-account` or point the optional LLM at a server you run. Amazon Bedrock is strictly opt-in: only `LLM_PROVIDER=bedrock` sends prompts to it, never AWS credentials or `AWS_REGION` alone ([LLM providers](docs/REFERENCE.md#llm-providers)). `--pricing-source off` skips prices. `--no-llm` skips the model. If the model does not answer, the findings stay as the rules wrote them.
 
 534 static rules and 344 template checks are implemented and tested. 141 of the 534 CDK rules (26%) have a template check. Those checks run on CloudFormation, Terraform, and synthesised CDK. Every other rule is answered by a repo rule, a usage signal, or a `--live-account` read; [docs/COVERAGE.md](docs/COVERAGE.md) gives the reason for each.
 
@@ -46,6 +46,7 @@ pip install "git+https://github.com/gutehall/aws-arch-agent@v1.4.0"
 | `account` | `--live-account`: read-only reads of account services (Security Hub, GuardDuty, CloudTrail, Config, Budgets), the account FSBP controls S3.1, EC2.7 and IAM.7, Macie, Storage Lens and a cost export, and of Reserved Instances, reserved nodes and Savings Plans for the compute the scan found |
 | `v2` | LangGraph mode and `cdk synth` |
 | `rag` | embedding search over `--rag` |
+| `bedrock` | boto3, for optional LLM review via Amazon Bedrock (`LLM_PROVIDER=bedrock`), such as Amazon Ergo |
 
 `pip install "aws-arch-agent[v2]==1.4.0"`. V2 synth also needs Node.js (`npx`). A Java, Go or C# CDK app needs its toolchain (a JDK with Maven or Gradle, Go, or the .NET SDK) and the CDK CLI on `PATH` (`npm install -g aws-cdk`); the static rules read its source without them. [CDK languages](docs/REFERENCE.md#iac-sources) has the details. To work on the scanner, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

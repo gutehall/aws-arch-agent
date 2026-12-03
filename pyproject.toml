@@ -54,6 +54,10 @@ account = [
 aws = [
   "boto3>=1.34.0",
 ]
+# Optional LLM review through Amazon Bedrock (LLM_PROVIDER=bedrock), such as Amazon Ergo.
+bedrock = [
+  "boto3>=1.34.0",
+]
 rag = [
   "sentence-transformers>=2.2.0",
 ]

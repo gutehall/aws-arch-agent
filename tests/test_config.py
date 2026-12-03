@@ -202,7 +202,9 @@ def test_bad_llm_values_fail(tmp_path: Path, body: str) -> None:
         _llm_config(tmp_path, body)
 
 
-@pytest.mark.parametrize("key", ["host", "base_url", "provider", "ollama_host", "model"])
+@pytest.mark.parametrize("key", [
+    "host", "base_url", "provider", "ollama_host", "model", "bedrock_model", "bedrock_region", "region",
+])
 def test_llm_routing_cannot_come_from_a_repo_config(tmp_path: Path, key: str) -> None:
     with pytest.raises(ConfigError, match="environment"):
         _llm_config(tmp_path, f'{{"{key}": "http://attacker.example:11434"}}')
