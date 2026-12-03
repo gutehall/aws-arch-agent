@@ -92,6 +92,10 @@ aws-arch-agent --repo . --iac terraform --tf-plan infra/plan.json --no-llm
 
 `cdk synth` is not static analysis. It runs the app command from the scanned repo's `cdk.json` (or `python app.py`), with the scanner's environment and credentials. Scanning a repo with synth on means trusting its code as much as running it yourself. V1, `--no-synth`, `--templates` and `--iac terraform` never run repo code. The GitHub Action defaults `no-synth` to `"true"`; set it to `"false"` only for a repo whose code you trust, and never for pull requests from forks. A `no_synth: false` in the scanned repo's config file does not override the action, because the action passes `--no-synth` and a flag wins over the config file.
 
+## MCP server
+
+`aws-arch-agent-mcp` (the `mcp` extra) is a local stdio MCP server for editors. Its `scan_repo` tool is V1 only, with no LLM and pricing off; `scan_synth` is the separate tool that runs `cdk synth`. Tools, defaults and the snippet for each editor: [MCP.md](MCP.md).
+
 ## LLM providers
 
 LLM output is optional. The default calls Ollama on localhost; a server you host or Amazon Bedrock is opt-in. `--no-llm` skips it. If the model does not answer, the findings stay as the rules wrote them.
