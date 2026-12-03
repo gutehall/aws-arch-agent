@@ -139,12 +139,17 @@ Other CI systems run the release image, `ghcr.io/gutehall/aws-arch-agent:v1.4.0`
 - **V1** (`--mode v1`): static rules. No synth.
 - **V2** (`--mode v2`): `cdk synth`, then six reviewers over the findings and the synthesised template. `--rag ./docs/waf-snippets.md` adds keyword search over that file. Embedding search needs the `rag` extra. [V2 pipeline](docs/V2_LANGGRAPH.md).
 
+## Editors (MCP)
+
+`pip install "aws-arch-agent[mcp]"` adds `aws-arch-agent-mcp`, a local stdio MCP server. Cursor, Kiro, Claude Code and VS Code can run a scan and read findings with file and line. It never calls a model, prices nothing unless asked, and runs `cdk synth` only through its separate `scan_synth` tool. Setup snippets: [docs/MCP.md](docs/MCP.md).
+
 ## Documentation
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): CLI, sources, Terraform plans, LLM, prices, cost
 - [docs/CONFIG.md](docs/CONFIG.md): `aws-arch-agent.yaml`
 - [docs/CF_RULES.md](docs/CF_RULES.md): every rule
 - [docs/V2_LANGGRAPH.md](docs/V2_LANGGRAPH.md): V2 pipeline
+- [docs/MCP.md](docs/MCP.md): MCP server for Cursor, Kiro, Claude Code and VS Code
 - [docs/report-schema.json](docs/report-schema.json): JSON report
 - [CONTRIBUTING.md](CONTRIBUTING.md): development and releases
 - [CHANGELOG.md](CHANGELOG.md): what each release changed
