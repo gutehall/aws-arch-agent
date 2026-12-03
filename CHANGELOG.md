@@ -2,6 +2,27 @@
 
 New releases go at the top. See [CONTRIBUTING.md](CONTRIBUTING.md#releases) for when to cut one and how the version is bumped.
 
+## v1.5.1 - 2026-12-03
+
+No CLI flag or report schema changes. New optional extras (`mcp`, `bedrock`) and a new entry point (`aws-arch-agent-mcp`); a default install is unchanged.
+
+### Editors
+
+- `aws-arch-agent-mcp` (the `mcp` extra): a local stdio MCP server for Cursor, Kiro, Claude Code and VS Code. `scan_repo` runs the static rules (V1) with no LLM and pricing off; by default it returns new findings in changed files, with the summary, notes that say what a zero means, and a short list with file and line. `get_finding` returns one finding in full, `scan_synth` runs `cdk synth` as its own tool that is not marked read-only, and `get_rule` / `list_rules` look rules up. Scans are cached per content stamp, report MCP progress, and stop on cancel. Setup snippets: `docs/MCP.md`
+
+### LLM
+
+- Amazon Bedrock is an opt-in provider (`LLM_PROVIDER=bedrock`, `BEDROCK_MODEL`, the `bedrock` extra) through the Converse API, with support for Amazon Ergo reasoning replies. AWS credentials or `AWS_REGION` alone never send prompts to Bedrock. Errors are sanitized, and Bedrock calls run the six V2 pillars in parallel
+- Faster, deterministic Ollama reviews: cached model lookups, pooled sessions, `OLLAMA_CONCURRENCY`, schema-constrained JSON replies (falling back to `json` on older servers), `temperature: 0`, `think: false`, one `num_ctx` bucket per scan, and a smaller hypothesis catalog (IaC rules only). Auto-selection prefers long-context code models such as `qwen2.5-coder:7b` over `llama3:8b`
+- New `llm:` config section for tuning keys only (`think`, `num_ctx`, `timeout_s`, `keep_alive`, `concurrency`). Routing keys (`host`, `base_url`, `provider`, `model`, `bedrock_model`, `bedrock_region`, `region`) are refused, so a scanned repo cannot redirect prompts
+- `scripts/setup-ollama.sh` and `scripts/setup-ollama.ps1` pick a model and server tuning from the machine's RAM, then pull and check the model
+- The CLI prints a hint when the model context is 8192 tokens or less
+
+### Changes
+
+- HTML report template updates
+- The README is now a short overview; the details are in `docs/`
+
 ## v1.4.0 - 2026-12-01
 
 Scans now report findings they missed before (REL-019, Java, Go and C# CDK source, Terraform coverage notes), so pin before upgrading. The report schema only gained fields (`delta`, the `java`, `go` and `csharp` languages).
