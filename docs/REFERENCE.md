@@ -130,6 +130,8 @@ Pick a long-context code or instruct model for the RAM you have. An 8k model suc
 
 Set these on the Ollama server (not the agent), then restart it: `OLLAMA_FLASH_ATTENTION=1` (faster prefill and less memory at 16k–32k contexts), `OLLAMA_KV_CACHE_TYPE=q8_0` (about half the KV-cache memory), `OLLAMA_KEEP_ALIVE=10m`, `OLLAMA_MAX_LOADED_MODELS=1`, and `OLLAMA_NUM_PARALLEL=2` with 24 GB or more (`1` with 16 GB). Set the agent's `OLLAMA_CONCURRENCY` to the same value as `OLLAMA_NUM_PARALLEL`. On macOS use `launchctl setenv`; on NixOS, `services.ollama.environmentVariables`.
 
+From a checkout, [scripts/setup-ollama.sh](../scripts/setup-ollama.sh) (macOS, Linux with systemd) and [scripts/setup-ollama.ps1](../scripts/setup-ollama.ps1) (Windows) do all of this: they pick a model and `OLLAMA_NUM_PARALLEL` for the machine's RAM, set the server variables, restart Ollama, pull and check the model, and print the `OLLAMA_CONCURRENCY` to use. `--remove-old` (`-RemoveOld`) also removes `llama3:8b`, and `--dry-run` (`-WhatIf`) shows what would change. On NixOS the shell script prints the `services.ollama.environmentVariables` block to add instead of changing the service.
+
 ## LLM review
 
 Rules decide the findings. The model adds two things, and neither is a finding:
