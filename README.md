@@ -93,6 +93,10 @@ Other CI systems use the image `ghcr.io/gutehall/aws-arch-agent:v1.4.0` (`-v2` a
 
 Pin a release tag: a minor release can add checks.
 
+## Editors (MCP)
+
+`pip install "aws-arch-agent[mcp]"` adds `aws-arch-agent-mcp`, a local stdio MCP server. Cursor, Kiro, Claude Code and VS Code can run a scan and read findings with file and line. It never calls a model, prices nothing unless asked, and runs `cdk synth` only through its separate `scan_synth` tool. Setup snippets: [docs/MCP.md](docs/MCP.md).
+
 ## Documentation
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): CLI, sources, LLM, prices, CI
