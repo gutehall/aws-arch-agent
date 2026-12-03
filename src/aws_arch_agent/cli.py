@@ -49,6 +49,7 @@ from aws_arch_agent.report import asff
 from aws_arch_agent.report.scan_notes import scan_notes
 from aws_arch_agent.rules.runner import failed_rule_ids
 from aws_arch_agent.tools.files import iter_files, truncation_message
+from aws_arch_agent.tools import llm as llm_tools
 
 app = typer.Typer(
     add_completion=False,
@@ -318,6 +319,20 @@ def _auto_mode(
         return "v2", None
     return "v1", (f"CDK detected, but synth needs {' and '.join(missing)}: scanning with V1, "
                   "which does not synthesise or price the stacks.")
+
+
+def _short_context_hint(ctx: RepoContext) -> str | None:
+    """A hint when an 8k-context model made the verdict batches smaller or left no room for
+    hypotheses. None when the model's context was long enough, or no Ollama call was sent."""
+    from aws_arch_agent.agent.hypotheses import TOO_SHORT_REASON
+
+    too_short = ctx.hypothesis_llm.reason == TOO_SHORT_REASON
+    limit = ctx.llm_context_limit
+    if limit is None or limit > llm_tools.SHORT_CONTEXT_TOKENS:
+        return None
+    skipped = "; hypotheses were skipped" if too_short else ""
+    return (f"Model context is {limit} tokens, too short for full verdict batches{skipped}. "
+            "Use a longer-context model such as qwen2.5-coder:7b (OLLAMA_MODEL).")
 
 
 def _run(
@@ -660,7 +675,7 @@ def analyze(
         asff_target: tuple[str, str] | None = None
         if cfg.format == "asff" or securityhub_import:
             asff_target = _asff_target(account_facts, cfg.region)
-        with pricing.use_provider(price_provider):
+        with pricing.use_provider(price_provider), llm_tools.use_settings(cfg.llm):
             report_md, ctx_report, findings, warnings = _run(
                 mode_value, repo_path, max_files, use_llm, cfg, iac_value, tf_plan_path, account_facts, finops,
             )
@@ -686,6 +701,9 @@ def analyze(
                 markup=False,
                 soft_wrap=True,
             )
+        context_hint = _short_context_hint(ctx_report) if use_llm else None
+        if context_hint:
+            console.print(context_hint, style="yellow", markup=False, soft_wrap=True)
 
         truncated = truncation_message(ctx_report.notes)
         failed_rules = failed_rule_ids(warnings)

@@ -17,8 +17,14 @@ class _Resp:
         return self.data
 
 
-def _probe(monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...]) -> None:
+def _probe(
+    monkeypatch: pytest.MonkeyPatch,
+    models: tuple[str, ...],
+    shown: dict[str, llm.ModelInfo] | None = None,
+) -> None:
+    """A local Ollama with these models pulled; /api/show knows the ones in `shown`."""
     monkeypatch.setattr(llm, "local_ollama_models", lambda: models)
+    monkeypatch.setattr(llm, "ollama_model_info", lambda _s, _h, name: (shown or {}).get(name))
     for name in llm.CONFIG_VARS:
         monkeypatch.delenv(name, raising=False)
 
@@ -50,8 +56,9 @@ def test_the_probe_reads_ollama_tags(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("models, configured, model", [
     ((), False, "llama3:8b"),
-    (("llama3:8b", "qwen2.5:7b"), True, "llama3:8b"),
+    (("llama3:8b", "qwen2.5:7b"), True, "qwen2.5:7b"),  # llama3:8b is no longer preferred
     (("qwen2.5:7b",), True, "qwen2.5:7b"),
+    (("llama3:8b",), True, "llama3:8b"),
 ])
 def test_local_ollama_is_used_when_nothing_is_set(monkeypatch: pytest.MonkeyPatch, models, configured, model) -> None:
     _probe(monkeypatch, models)
@@ -90,3 +97,42 @@ def test_building_a_client_probes_nothing(monkeypatch: pytest.MonkeyPatch) -> No
     for name in llm.CONFIG_VARS:
         monkeypatch.delenv(name, raising=False)
     llm.LLMClient()  # --no-llm paths build a client and never call it
+
+
+def _info(context: int | None, *capabilities: str) -> llm.ModelInfo:
+    return llm.ModelInfo(context, frozenset(capabilities))
+
+
+def test_a_long_context_beats_the_family_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    _probe(monkeypatch, ("llama3:8b", "qwen2.5-coder:7b", "phi4:14b"), {
+        "llama3:8b": _info(8192, "completion"),
+        "qwen2.5-coder:7b": _info(8192, "completion"),  # a short context despite its family
+        "phi4:14b": _info(16384, "completion"),
+    })
+    assert llm.LLMClient().ollama_model == "phi4:14b"
+
+
+def test_the_family_order_ranks_long_context_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    long = _info(32768, "completion")
+    _probe(monkeypatch, ("mistral-nemo:12b", "gemma3:12b", "qwen3:8b", "qwen2.5-coder:14b"), {
+        name: long for name in ("mistral-nemo:12b", "gemma3:12b", "qwen3:8b", "qwen2.5-coder:14b")
+    })
+    assert llm.LLMClient().ollama_model == "qwen2.5-coder:14b"
+    _probe(monkeypatch, ("mistral-nemo:12b", "gemma3:12b", "qwen3:8b"), {
+        name: long for name in ("mistral-nemo:12b", "gemma3:12b", "qwen3:8b")
+    })
+    assert llm.LLMClient().ollama_model == "qwen3:8b"
+
+
+def test_embedding_capability_is_not_picked(monkeypatch: pytest.MonkeyPatch) -> None:
+    _probe(monkeypatch, ("bge-m3:latest", "llama3:8b"), {
+        "bge-m3:latest": _info(8192, "embedding"),  # no "embed" in its name
+        "llama3:8b": _info(8192, "completion"),
+    })
+    assert llm.LLMClient().ollama_model == "llama3:8b"
+
+
+def test_explicit_model_wins_over_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    _probe(monkeypatch, ("qwen2.5-coder:14b",), {"qwen2.5-coder:14b": _info(32768, "completion")})
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3:8b")
+    assert llm.LLMClient().ollama_model == "llama3:8b"

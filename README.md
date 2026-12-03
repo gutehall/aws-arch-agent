@@ -58,7 +58,7 @@ aws-arch-agent --repo . --no-llm --format sarif --out results.sarif  # GitHub Co
 aws-arch-agent --repo . --no-llm --fail-on high                      # fail on High findings
 ```
 
-A plain `--repo` scan writes `report.html`, prices every stack it can, and uses a local Ollama when one is running. A CDK app uses V2 when the `v2` extra and Node.js are installed, so the synthesised stacks are priced too. Otherwise it says why and scans with V1.
+A plain `--repo` scan writes `report.html`, prices every stack it can, and uses a local Ollama when one is running, picking a pulled long-context code model such as `qwen2.5-coder:7b` over an 8k one ([recommended models](docs/REFERENCE.md#recommended-models-and-ollama-tuning)). A CDK app uses V2 when the `v2` extra and Node.js are installed, so the synthesised stacks are priced too. Otherwise it says why and scans with V1.
 
 While it runs, the terminal prints each step: detecting the source, reading files, the current rule, synth, templates, and any LLM call. A step that is still going after 15 seconds is printed again. When it finishes, it prints severity counts, up to five top fixes, and the report path. Read the findings in the report. [Terminal summary](docs/REFERENCE.md#terminal-summary).
 

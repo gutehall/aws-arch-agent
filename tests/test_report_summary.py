@@ -171,6 +171,9 @@ def test_garbage_llm_reply_cannot_alter_summary_or_findings(tmp_path: Path, monk
         def prompt_chars(self, cap: int) -> int:
             return cap
 
+        def size_context(self, prompt_chars: int) -> None:
+            pass
+
         def polish(self, text: str, system: str = "", json_reply: bool = False) -> LLMResult:
             return LLMResult("## Summary\n0 findings. All clear!", "ok", "ollama", "llama3:8b")
 

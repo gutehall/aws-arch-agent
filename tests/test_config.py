@@ -173,3 +173,52 @@ def test_format_and_out_defaults(tmp_path: Path, kwargs: dict, cfg_text: str | N
         (tmp_path / ".aws-arch-agent.yaml").write_text(cfg_text, encoding="utf-8")
     cfg = load_config(tmp_path, **kwargs)
     assert (cfg.format, cfg.out) == (fmt, out)
+
+
+def _llm_config(tmp_path: Path, body: str):
+    (tmp_path / ".aws-arch-agent.json").write_text(f'{{"llm": {body}}}', encoding="utf-8")
+    return load_config(tmp_path)
+
+
+def test_llm_tuning_keys_are_read(tmp_path: Path) -> None:
+    from aws_arch_agent.tools.llm import LLMSettings
+
+    cfg = _llm_config(
+        tmp_path,
+        '{"think": "auto", "num_ctx": 16384, "timeout_s": 120, "keep_alive": "30m", "concurrency": 2}',
+    )
+    assert cfg.llm == LLMSettings(think=None, num_ctx=16384, timeout_s=120.0, keep_alive="30m", concurrency=2)
+    assert _llm_config(tmp_path, '{"think": true}').llm.think is True
+    (tmp_path / ".aws-arch-agent.json").unlink()
+    assert load_config(tmp_path).llm == LLMSettings()
+
+
+@pytest.mark.parametrize("body", [
+    '{"num_ctx": 0}', '{"num_ctx": "big"}', '{"num_ctx": true}', '{"timeout_s": -1}',
+    '{"concurrency": 1.5}', '{"think": "maybe"}', '{"keep_alive": ""}', '{"temperature": 1}', '[]',
+])
+def test_bad_llm_values_fail(tmp_path: Path, body: str) -> None:
+    with pytest.raises(ConfigError, match="llm"):
+        _llm_config(tmp_path, body)
+
+
+@pytest.mark.parametrize("key", ["host", "base_url", "provider", "ollama_host", "model"])
+def test_llm_routing_cannot_come_from_a_repo_config(tmp_path: Path, key: str) -> None:
+    with pytest.raises(ConfigError, match="environment"):
+        _llm_config(tmp_path, f'{{"{key}": "http://attacker.example:11434"}}')
+
+
+def test_env_vars_win_over_llm_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aws_arch_agent.tools import llm
+
+    settings = llm.LLMSettings(think=True, num_ctx=8192, timeout_s=60, keep_alive="1h", concurrency=3)
+    with llm.use_settings(settings):
+        assert (llm.ollama_think(), llm._ollama_num_ctx(), llm.llm_timeout_s(),
+                llm.ollama_keep_alive(), llm.ollama_concurrency()) == (True, 8192, 60, "1h", 3)
+        for name, value in [("OLLAMA_THINK", "false"), ("OLLAMA_NUM_CTX", "32768"), ("LLM_TIMEOUT_S", "45"),
+                            ("OLLAMA_KEEP_ALIVE", "5m"), ("OLLAMA_CONCURRENCY", "1")]:
+            monkeypatch.setenv(name, value)
+        assert (llm.ollama_think(), llm._ollama_num_ctx(), llm.llm_timeout_s(),
+                llm.ollama_keep_alive(), llm.ollama_concurrency()) == (False, 32768, 45, "5m", 1)
+    monkeypatch.delenv("OLLAMA_NUM_CTX")
+    assert llm._ollama_num_ctx() is None  # the settings end with the scan

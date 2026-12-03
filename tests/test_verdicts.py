@@ -87,6 +87,9 @@ class FakeLLM:
     def prompt_chars(self, cap: int) -> int:
         return cap
 
+    def size_context(self, prompt_chars: int) -> None:
+        pass
+
     def polish(self, prompt: str, system: str = "", json_reply: bool = False) -> LLMResult:
         self.prompts.append(prompt)
         self.systems.append(system)
@@ -169,7 +172,7 @@ def test_v1_caps_batches_highest_severity_first(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(v1, "LLMClient", lambda: fake)
     findings = [_finding(severity="Low", evidence=f"low{i}") for i in range(30)]
     findings += [_finding(evidence=f"high{i}") for i in range(100)]
-    run = v1._judge(findings, tmp_path)
+    run = v1._judge(fake, findings, tmp_path)
     assert run.status == "ok"
     assert len(fake.prompts) == MAX_VERDICT_BATCHES == 5
     assert all(f.verdict for f in findings if f.severity == "High")
@@ -184,7 +187,7 @@ def test_v1_stops_at_the_first_failed_batch_and_labels_nothing(tmp_path: Path, m
     fake = FakeLLM(lambda prompt: next(outcomes)(prompt))
     monkeypatch.setattr(v1, "LLMClient", lambda: fake)
     findings = [_finding(evidence=f"e{i}") for i in range(60)]
-    run = v1._judge(findings, tmp_path)
+    run = v1._judge(fake, findings, tmp_path)
     assert (run.status, len(fake.prompts)) == ("fallback", 2)
     assert not any(f.verdict for f in findings)
 
@@ -194,7 +197,7 @@ def test_one_ok_batch_and_one_invalid_labels_nothing(tmp_path: Path, monkeypatch
     fake = FakeLLM(lambda prompt: next(outcomes)(prompt))
     monkeypatch.setattr(v1, "LLMClient", lambda: fake)
     findings = [_finding(evidence=f"e{i}") for i in range(30)]
-    run = v1._judge(findings, tmp_path)
+    run = v1._judge(fake, findings, tmp_path)
     assert (run.status, run.reason, len(fake.prompts)) == ("invalid", "model reply was not JSON", 3)
     assert not any(f.verdict for f in findings)
 
@@ -457,6 +460,9 @@ def test_unknown_id_is_absent(tmp_path: Path, monkeypatch) -> None:
 def _cli(args: list[str], monkeypatch, reply: Callable[[str], LLMResult]):
     def prompt_chars(self, cap: int) -> int:
         return cap
+
+    def size_context(self, prompt_chars: int) -> None:
+        pass
 
     def polish(self, prompt: str, system: str, json_reply: bool = False) -> LLMResult:
         return reply(prompt)

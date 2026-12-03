@@ -8,6 +8,7 @@
   "region": "us-east-1",
   "templates": null,
   "no_synth": false,
+  "llm": {"think": "auto", "keep_alive": "10m", "concurrency": 1},
   "rules": {
     "include": null,
     "exclude": ["BP-001"],

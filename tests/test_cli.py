@@ -839,7 +839,7 @@ def test_cli_html_with_no_findings_writes_a_page(tmp_path: Path) -> None:
 def _fail_connection(monkeypatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setattr(
-        "aws_arch_agent.tools.llm.requests.post",
+        "aws_arch_agent.tools.llm.requests.Session.post",
         lambda *_a, **_k: (_ for _ in ()).throw(ConnectionError("http://secret:1 refused")),
     )
 
@@ -848,7 +848,7 @@ def _forbid_calls(monkeypatch) -> None:
     def boom(*_args, **_kwargs):
         raise AssertionError("--no-llm must make no LLM call")
 
-    monkeypatch.setattr("aws_arch_agent.tools.llm.requests.post", boom)
+    monkeypatch.setattr("aws_arch_agent.tools.llm.requests.Session.post", boom)
     monkeypatch.setattr("aws_arch_agent.tools.llm.LLMClient.polish", boom)
 
 
@@ -891,7 +891,7 @@ def test_answering_model_is_reported(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("OLLAMA_MODEL", "llama3:8b")
     reply = MagicMock()
     reply.json.return_value = {"message": {"content": "[]"}}
-    monkeypatch.setattr("aws_arch_agent.tools.llm.requests.post", lambda *_a, **_k: reply)
+    monkeypatch.setattr("aws_arch_agent.tools.llm.requests.Session.post", lambda *_a, **_k: reply)
     out_file = tmp_path / "report.md"
     result = runner.invoke(app, ["--repo", str(tmp_path), "--out", str(out_file)])
     assert result.exit_code == 0, result.output
@@ -1099,3 +1099,37 @@ def test_auto_mode_respects_no_synth(monkeypatch) -> None:
     mode, note = cli._auto_mode("cdk", False, no_synth=True)
     assert mode == "v1" and "--no-synth" in (note or "")
     assert cli._auto_mode(None, True, no_synth=True) == ("v2", None)  # --templates needs no synth
+
+
+def _ollama_8k(monkeypatch) -> None:
+    """An Ollama whose model was trained on 8192 tokens."""
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3:8b")
+
+    def post(_self, url: str, **_k):
+        reply = MagicMock()
+        reply.status_code = 200
+        if url.endswith("/api/show"):
+            reply.json.return_value = {"model_info": {"llama.context_length": 8192}, "capabilities": ["completion"]}
+        else:
+            reply.json.return_value = {"message": {"content": '{"verdicts": []}'}}
+        return reply
+
+    monkeypatch.setattr("aws_arch_agent.tools.llm.requests.Session.post", post)
+
+
+def test_a_short_context_model_gets_a_hint(tmp_path: Path, monkeypatch) -> None:
+    _make_repo(tmp_path)
+    _ollama_8k(monkeypatch)
+    result = runner.invoke(app, ["--repo", str(tmp_path), "--out", str(tmp_path / "r.md")])
+    assert result.exit_code == 0, result.output
+    assert "Model context is 8192 tokens, too short for full verdict batches" in result.output
+    assert "qwen2.5-coder:7b" in result.output
+
+
+def test_no_hint_without_llm_calls(tmp_path: Path, monkeypatch) -> None:
+    _make_repo(tmp_path)
+    _ollama_8k(monkeypatch)
+    result = runner.invoke(app, ["--repo", str(tmp_path), "--no-llm", "--out", str(tmp_path / "r.md")])
+    assert "Model context" not in result.output
+
