@@ -1292,7 +1292,7 @@ def _sg_rule(rtype: str, body: dict) -> tuple[str, dict] | None:
         entries = _ingress_entries(body)
         if entries is UNRESOLVED:
             return canonical, {"CidrIp": UNRESOLVED}
-        open_entry = next(
+        open_entry: Any = next(
             (e for e in entries if e.get("CidrIp") == "0.0.0.0/0" or e.get("CidrIpv6") == "::/0"),
             entries[0] if entries else {},
         )
