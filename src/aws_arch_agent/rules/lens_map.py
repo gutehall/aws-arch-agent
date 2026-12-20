@@ -153,7 +153,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-276": ("MLCOST04-BP12",),
     # MLOPS 1: How does your organizational structure and culture support your busine
     "REPO-277": ("MLOPS01-BP01", "MLOPS01-BP02", "MLOPS01-BP03"),
-    # MLOPS 2: How do you establish operational processes that validate and maintain 
+    # MLOPS 2: How do you establish operational processes that validate and maintain
     "REPO-278": ("MLOPS02-BP01", "MLOPS02-BP02", "MLOPS02-BP03", "MLOPS02-BP04", "MLOPS02-BP05", "MLOPS02-BP06"),
     # MLOPS 3: How do you plan for continuous development and improvement?
     "REPO-279": ("MLOPS03-BP01", "MLOPS03-BP02"),
@@ -165,7 +165,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-282": ("MLREL01-BP01", "MLREL01-BP02"),
     # MLREL 2: How do you ensure reliable and resilient data processing pipelines for
     "REPO-283": ("MLREL02-BP01", "MLREL02-BP02", "MLREL02-BP03"),
-    # MLREL 3: How do you verify your model development practices result in reliable 
+    # MLREL 3: How do you verify your model development practices result in reliable
     "REPO-284": ("MLREL03-BP01", "MLREL03-BP02", "MLREL03-BP03", "MLREL03-BP04"),
     # MLREL 4: How do you prepare your ML workload to manage and withstand failures?
     "REPO-285": ("MLREL04-BP01", "MLREL04-BP02"),
@@ -177,7 +177,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-288": ("MLPERF03-BP01",),
     # MLPERF 4: How do you evolve your architecture and infrastructure?
     "REPO-289": ("MLPERF04-BP01", "MLPERF04-BP02", "MLPERF04-BP03", "MLPERF04-BP04", "MLPERF04-BP05", "MLPERF04-BP06"),
-    # MLPERF 5: How do you optimize deployment architectures and processes to achieve 
+    # MLPERF 5: How do you optimize deployment architectures and processes to achieve
     "REPO-290": ("MLPERF05-BP01", "MLPERF05-BP02"),
     # MLCOST 1: How do you align expenditure to your business objectives and create us
     "REPO-291": ("MLCOST01-BP01", "MLCOST01-BP02"),
@@ -197,9 +197,9 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-298": ("MLSUS03-BP01", "MLSUS03-BP02", "MLSUS03-BP03"),
     # MLSUS 4: How do you ensure sustainable resource selection and usage?
     "REPO-299": ("MLSUS04-BP01", "MLSUS04-BP02", "MLSUS04-BP03", "MLSUS04-BP04"),
-    # MLSUS 5: How do you implement deployment practices that minimize environmental 
+    # MLSUS 5: How do you implement deployment practices that minimize environmental
     "REPO-300": ("MLSUS05-BP01", "MLSUS05-BP02", "MLSUS05-BP03", "MLSUS05-BP04"),
-    # MLSUS 6: How do you implement monitoring practices that minimize environmental 
+    # MLSUS 6: How do you implement monitoring practices that minimize environmental
     "REPO-301": ("MLSUS06-BP01", "MLSUS06-BP02"),
     # GENOPS 2: How do you monitor and manage the operational health of your applicati
     "REPO-302": ("GENOPS02-BP01", "GENOPS02-BP02", "GENOPS02-BP03"),
@@ -211,7 +211,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-305": ("GENOPS05-BP01",),
     # GENREL 1: How do you determine throughput quotas (or needs) for foundation model
     "REPO-306": ("GENREL01-BP01",),
-    # GENREL 2: How do you maintain reliable communication among different components 
+    # GENREL 2: How do you maintain reliable communication among different components
     "REPO-307": ("GENREL02-BP01",),
     # GENREL 5: How do you distribute inference workloads over multiple regions of ava
     "REPO-308": ("GENREL05-BP01", "GENREL05-BP02", "GENREL05-BP03"),
@@ -241,7 +241,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-320": ("RAIUC01-BP01", "RAIUC01-BP02"),
     # RAIUC 2: How will you identify the stakeholders of your use case?
     "REPO-321": ("RAIUC02-BP01", "RAIUC02-BP02"),
-    # RAIUC 3: How will you refine your use case understanding without detailing the 
+    # RAIUC 3: How will you refine your use case understanding without detailing the
     "REPO-322": ("RAIUC03-BP01", "RAIUC03-BP02", "RAIUC03-BP03"),
     # RAIBR 1: How will you characterize intended benefits?
     "REPO-323": ("RAIBR01-BP01",),
@@ -259,7 +259,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-329": ("RAIDP01-BP01", "RAIDP01-BP02", "RAIDP01-BP03", "RAIDP01-BP04"),
     # RAIDP 2: How will you assess dataset quality?
     "REPO-330": ("RAIDP02-BP01", "RAIDP02-BP02", "RAIDP02-BP03", "RAIDP02-BP04"),
-    # RAIDP 3: How will you identify and mitigate potential responsible AI issues in 
+    # RAIDP 3: How will you identify and mitigate potential responsible AI issues in
     "REPO-331": ("RAIDP03-BP01", "RAIDP03-BP02", "RAIDP03-BP03", "RAIDP03-BP04", "RAIDP03-BP05"),
     # RAIDP 4: How will you manage dataset access and versioning?
     "REPO-332": ("RAIDP04-BP01", "RAIDP04-BP02", "RAIDP04-BP03", "RAIDP04-BP04", "RAIDP04-BP05"),
@@ -297,7 +297,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-348": ("AGENTREL03-BP01", "AGENTREL03-BP02", "AGENTREL03-BP03", "AGENTREL03-BP04"),
     # AGENTREL 4: How do you orchestrate multi-agent systems to reliably execute tasks?
     "REPO-349": ("AGENTREL04-BP01", "AGENTREL04-BP02", "AGENTREL04-BP03", "AGENTREL04-BP04"),
-    # AGENTREL 5: How do you implement reliable agent cognition that accesses the right 
+    # AGENTREL 5: How do you implement reliable agent cognition that accesses the right
     "REPO-350": ("AGENTREL05-BP01", "AGENTREL05-BP02", "AGENTREL05-BP03"),
     # AGENTREL 6: How do agents integrate effectively with existing systems without impa
     "REPO-351": ("AGENTREL06-BP01", "AGENTREL06-BP02", "AGENTREL06-BP03", "AGENTREL06-BP04", "AGENTREL06-BP05"),
@@ -337,7 +337,7 @@ LENS_RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
     "REPO-368": ("AGENTSUS01-BP01", "AGENTSUS01-BP02", "AGENTSUS01-BP03", "AGENTSUS01-BP04", "AGENTSUS01-BP05"),
     # AGENTSUS 2: How do I establish sustainable frameworks for agent dependencies?
     "REPO-369": ("AGENTSUS02-BP01", "AGENTSUS02-BP02", "AGENTSUS02-BP03", "AGENTSUS02-BP04"),
-    # AGENTSUS 3: How do I establish durable patterns for agent interactions with users 
+    # AGENTSUS 3: How do I establish durable patterns for agent interactions with users
     "REPO-370": ("AGENTSUS03-BP01", "AGENTSUS03-BP02", "AGENTSUS03-BP03", "AGENTSUS03-BP04"),
 }
 

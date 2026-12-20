@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import logging
 import math
 import os
+import re
 import threading
 from typing import Any, Iterable, Iterator, Literal
 
@@ -175,11 +176,32 @@ def ollama_think() -> bool | None:
     return None if raw == "auto" else _settings.think
 
 
+_WHOLE_NUMBER = re.compile(r"-?[0-9]+")
+# A Go duration as Ollama parses one: numbers with units, such as 10m, 1h30m or -1s.
+_DURATION = re.compile(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|ms|s|m|h)(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|ms|s|m|h))*")
+
+
+def _keep_alive_value(value: str) -> str | int | None:
+    """A keep_alive as Ollama takes it: a whole number of seconds as a number, a duration with
+    a unit as a string; None when it is neither."""
+    if _WHOLE_NUMBER.fullmatch(value):
+        return int(value)
+    return value if _DURATION.fullmatch(value) else None
+
+
 def ollama_keep_alive() -> str | int:
     """OLLAMA_KEEP_ALIVE, else llm.keep_alive, else 10m. Ollama reads a bare number as seconds
-    and a string as a duration with a unit, so "-1" (stay loaded) is sent as a number."""
-    value = os.getenv("OLLAMA_KEEP_ALIVE", "").strip() or _settings.keep_alive or DEFAULT_OLLAMA_KEEP_ALIVE
-    return int(value) if value.lstrip("-").isdecimal() else value
+    and a string as a duration with a unit, so "-1" (stay loaded) is sent as a number. A value
+    that is neither is ignored with a warning."""
+    for name, raw in (("OLLAMA_KEEP_ALIVE", os.getenv("OLLAMA_KEEP_ALIVE", "").strip()),
+                      ("llm.keep_alive", _settings.keep_alive or "")):
+        if not raw:
+            continue
+        value = _keep_alive_value(raw)
+        if value is not None:
+            return value
+        logger.warning("Ignoring %s=%r: not a number of seconds or a duration such as 10m", name, raw)
+    return DEFAULT_OLLAMA_KEEP_ALIVE
 
 
 def ollama_temperature() -> float:
@@ -246,8 +268,11 @@ PREFERRED_FAMILIES = (
 
 
 @functools.lru_cache(maxsize=1)
-def local_ollama_models() -> tuple[str, ...]:
-    """The models a local Ollama has pulled; empty when none answers (asked once per process)."""
+def _probe_local_ollama() -> tuple[str, ...]:
+    """The models a local Ollama has pulled; empty when none answers.
+
+    Asked once per scan: the answer is kept until the next LLMClient (one per scan) forgets
+    it, so a long-lived process such as the MCP server sees Ollama start or a model arrive."""
     try:
         r = requests.get(f"{LOCAL_OLLAMA}/api/tags", timeout=LOCAL_PROBE_TIMEOUT_S)
         r.raise_for_status()
@@ -255,6 +280,9 @@ def local_ollama_models() -> tuple[str, ...]:
     except Exception:  # not running, refused, not Ollama: no LLM
         return ()
     return tuple(str(m.get("name")) for m in models if isinstance(m, dict) and m.get("name"))
+
+
+local_ollama_models = _probe_local_ollama
 
 
 def llm_configured() -> bool:
@@ -322,6 +350,7 @@ class LLMClient:
     """
 
     def __init__(self) -> None:
+        _probe_local_ollama.cache_clear()  # a new scan asks the local Ollama again
         self.provider = os.getenv("LLM_PROVIDER", "ollama").lower()
         self.ollama_host = os.getenv("OLLAMA_HOST", LOCAL_OLLAMA)
         self._ollama_model: str | None = None  # resolved on first use: building a client probes nothing

@@ -7255,9 +7255,7 @@ def _ecs_findings(res: Resource, template_path: Path) -> List[Finding]:
         user = c.get("User")
         if user is None:
             no_user.append(label)
-        elif type(user) is str and _is_root_user(user):
-            root.append(label)
-        elif type(user) is int and user == 0:
+        elif (type(user) is str and _is_root_user(user)) or (type(user) is int and user == 0):
             root.append(label)
     out: List[Finding] = []
 

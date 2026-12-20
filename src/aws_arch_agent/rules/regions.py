@@ -111,7 +111,7 @@ def terraform_provider_region(module_dir: Path) -> str | None:
     for path in tf._module_files(module_dir):
         try:
             doc, _text, _is_json, normalize = tf._load_tf(path)
-        except Exception:  # noqa: BLE001 - resources_from_terraform already warned
+        except Exception:  # resources_from_terraform already warned
             continue
         for provider_map in tf._iter_type_maps(doc.get("provider")):
             for raw_name, body in provider_map.items():

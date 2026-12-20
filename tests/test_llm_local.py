@@ -136,3 +136,34 @@ def test_explicit_model_wins_over_ranking(monkeypatch: pytest.MonkeyPatch) -> No
     _probe(monkeypatch, ("qwen2.5-coder:14b",), {"qwen2.5-coder:14b": _info(32768, "completion")})
     monkeypatch.setenv("OLLAMA_MODEL", "llama3:8b")
     assert llm.LLMClient().ollama_model == "llama3:8b"
+
+
+def test_a_failed_probe_is_asked_again_by_the_next_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long-lived process (the MCP server) sees Ollama start and models change between scans,
+    and one scan still asks once."""
+    probe = llm.local_ollama_models.real  # type: ignore[attr-defined]  # conftest stubs the probe out
+    monkeypatch.setattr(llm, "local_ollama_models", probe)
+    answers = [ConnectionError("refused"), {"models": [{"name": "qwen2.5:7b"}]},
+               {"models": [{"name": "qwen2.5:7b"}, {"name": "llama3.1:8b"}]}]
+    calls: list[str] = []
+
+    def get(url: str, timeout: float) -> _Resp:
+        calls.append(url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return _Resp(answer)
+
+    monkeypatch.setattr(llm.requests, "get", get)
+    for name in llm.CONFIG_VARS:
+        monkeypatch.delenv(name, raising=False)
+    try:
+        llm.LLMClient()  # scan 1: Ollama not running yet
+        assert not llm.llm_configured() and not llm.llm_configured()
+        llm.LLMClient()  # scan 2: Ollama started
+        assert llm.local_ollama_models() == ("qwen2.5:7b",) and llm.llm_configured()
+        llm.LLMClient()  # scan 3: a model pulled
+        assert llm.local_ollama_models() == ("qwen2.5:7b", "llama3.1:8b")
+        assert len(calls) == 3  # once per scan
+    finally:
+        probe.cache_clear()

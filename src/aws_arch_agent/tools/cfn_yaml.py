@@ -48,7 +48,7 @@ CfnLoader.add_multi_constructor("!", _construct_tag)
 
 def load_cfn_yaml(text: str) -> Any:
     """Parse CloudFormation YAML (short tags allowed)."""
-    return yaml.load(text, Loader=CfnLoader)  # noqa: S506 - SafeLoader subclass
+    return yaml.load(text, Loader=CfnLoader)  # SafeLoader subclass
 
 
 def parse_template_text(path: Path, text: str) -> Any:
@@ -173,7 +173,7 @@ def is_cf_template(path: Path) -> bool:
         return False
     try:
         doc = parse_template_text(path, text)
-    except Exception:  # noqa: BLE001 - any parse failure means "not readable as a template"
+    except Exception:  # any parse failure means "not readable as a template"
         # Unparseable (e.g. truncated): fall back to a top-level version key.
         return bool(_CF_VERSION_KEY.search(text))
     if not isinstance(doc, dict):
@@ -200,7 +200,7 @@ def is_sam_template(path: Path) -> bool:
         return False
     try:
         doc = parse_template_text(path, text)
-    except Exception:  # noqa: BLE001 - unreadable is not SAM
+    except Exception:  # unreadable is not SAM
         return False
     transform = doc.get("Transform") if isinstance(doc, dict) else None
     names = transform if isinstance(transform, list) else [transform]

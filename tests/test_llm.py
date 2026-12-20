@@ -511,6 +511,28 @@ def test_keep_alive_can_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _chats(post)[-1].kwargs["json"]["keep_alive"] == -1  # a bare number is seconds to Ollama
 
 
+@pytest.mark.parametrize("raw, expected, ignored", [
+    ("-1", -1, False), ("300", 300, False), ("10m", "10m", False), ("1h30m", "1h30m", False), ("+5m", "+5m", False),
+    ("--1", "10m", True), ("-", "10m", True), ("forever", "10m", True), ("1.5", "10m", True),
+])
+def test_keep_alive_values(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+                           raw: str, expected: object, ignored: bool) -> None:
+    from aws_arch_agent.tools import llm
+
+    monkeypatch.setenv("OLLAMA_KEEP_ALIVE", raw)
+    with caplog.at_level("WARNING", logger=llm.logger.name):
+        assert llm.ollama_keep_alive() == expected
+    assert ("Ignoring OLLAMA_KEEP_ALIVE" in caplog.text) is ignored
+
+
+def test_bad_keep_alive_falls_back_to_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aws_arch_agent.tools import llm
+
+    monkeypatch.setenv("OLLAMA_KEEP_ALIVE", "--1")
+    with llm.use_settings(llm.LLMSettings(keep_alive="30m")):
+        assert llm.ollama_keep_alive() == "30m"
+
+
 def test_selfhosted_sampling_is_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, "selfhosted")
     with patch("aws_arch_agent.tools.llm.requests.Session.post", return_value=_selfhosted_reply("a")) as post:

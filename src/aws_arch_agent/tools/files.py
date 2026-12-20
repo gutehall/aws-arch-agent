@@ -170,11 +170,12 @@ def read_text_capped(path: Path, max_chars: int, errors: str = "strict") -> str:
 
 
 def read_text_safe(path: Path, max_bytes: int = 200_000) -> str:
-    """Read path as UTF-8 text, truncating at max_bytes; return empty string on error."""
+    """Read path as UTF-8 text, truncating at max_bytes; return empty string on error.
+
+    Only the first max_bytes are read, so a huge file is never loaded whole."""
     try:
-        data = path.read_bytes()
-        if len(data) > max_bytes:
-            data = data[:max_bytes]
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes)
         return data.decode("utf-8", errors="replace")
     except Exception:
         return ""
