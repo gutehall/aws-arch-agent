@@ -4,13 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from aws_arch_agent.models import Finding
 from aws_arch_agent.tools.files import FileTooLargeError, read_text_capped
-from aws_arch_agent.tools.paths import normalize_rel_path
+from aws_arch_agent.tools.paths import normalize_rel_path, to_repo_relative
 
 DEFAULT_BASELINE_NAME = ".aws-arch-agent-baseline.json"
 BASELINE_MAX_CHARS = 50_000_000  # tens of thousands of accepted findings fit well under this
@@ -50,26 +51,6 @@ def finding_fingerprint(f: Finding) -> Fingerprint:
         _evidence_hash(evidence),
         evidence,
     )
-
-
-def _files_match(baseline_file: str | None, finding_file: str | None) -> bool:
-    """Match a stored path to a finding path.
-
-    Two relative paths match only when equal. An older absolute path matches
-    the repo-relative path when the absolute path ends with it.
-    """
-    stored = normalize_rel_path(baseline_file)
-    current = normalize_rel_path(finding_file)
-    if stored == current:
-        return True
-    if not stored or not current:
-        return False
-    stored_abs = stored.startswith("/")
-    current_abs = current.startswith("/")
-    if stored_abs == current_abs:
-        return False
-    longer, shorter = (stored, current) if stored_abs else (current, stored)
-    return longer.endswith("/" + shorter)
 
 
 def _coerce_line(value: Any) -> int | None:
@@ -132,7 +113,15 @@ def _fingerprint_from_parts(
     return Fingerprint(rule_id, file_path, None)
 
 
-def _entry_fingerprint(item: Any) -> Fingerprint:
+def _stored_file(file_path: str, repo_path: Path | None) -> str | None:
+    """A stored path as findings carry it. An older absolute path inside repo_path becomes
+    repo-relative; any other absolute path stays as is, so it matches only that exact path."""
+    if repo_path is not None and Path(file_path).is_absolute():
+        file_path = to_repo_relative(file_path, repo_path)
+    return normalize_rel_path(file_path)
+
+
+def _entry_fingerprint(item: Any, repo_path: Path | None = None) -> Fingerprint:
     logical_value: Any = None
     evidence_value: Any = None
     has_evidence_hash = False
@@ -158,7 +147,7 @@ def _entry_fingerprint(item: Any) -> Fingerprint:
     if file_path is not None:
         if not isinstance(file_path, str):
             raise BaselineError(f"baseline file must be a string or null, got {file_path!r}")
-        file_path = normalize_rel_path(file_path)
+        file_path = _stored_file(file_path, repo_path)
     return _fingerprint_from_parts(
         rule_id,
         file_path,
@@ -169,11 +158,12 @@ def _entry_fingerprint(item: Any) -> Fingerprint:
     )
 
 
-def load_baseline(path: Path) -> set[Fingerprint]:
+def load_baseline(path: Path, repo_path: Path | None = None) -> set[Fingerprint]:
     """Load accepted finding fingerprints from a baseline JSON file.
 
     A missing file is an empty set. A corrupt file raises BaselineError.
     Older files that stored a line number still load. The line is not used as a key.
+    An older absolute path under repo_path is read as the repo-relative path.
     """
     if not path.exists():
         return set()
@@ -192,7 +182,7 @@ def load_baseline(path: Path) -> set[Fingerprint]:
     entries = data.get("accepted", [])
     if not isinstance(entries, list):
         raise BaselineError(f"Corrupt baseline {path}: accepted must be a list")
-    return {_entry_fingerprint(item) for item in entries}
+    return {_entry_fingerprint(item, repo_path) for item in entries}
 
 
 def load_cost_snapshot(path: Path) -> dict[str, Any] | None:
@@ -228,9 +218,12 @@ def save_baseline(path: Path, fingerprints: set[Fingerprint], cost_snapshot: dic
     payload = json.dumps(body, indent=2)
     directory = path.parent
     directory.mkdir(parents=True, exist_ok=True)
+    mode = _file_mode(path)
     fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
+        # mkstemp makes the file 0600; the baseline is committed and read by other users and CI.
+        os.chmod(tmp_path, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
@@ -241,25 +234,31 @@ def save_baseline(path: Path, fingerprints: set[Fingerprint], cost_snapshot: dic
         raise
 
 
+def _file_mode(path: Path) -> int:
+    """The permission bits for a rewrite of path: its own, else what a new file gets."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        return 0o666 & ~umask
+
+
 def is_baselined(finding: Finding, baseline: set[Fingerprint]) -> bool:
     """True when this finding was accepted.
 
-    An older absolute path matches the same repo-relative path. An entry that
-    only stored a line matches the same id and file at any line. An entry with
-    no evidence does not match a finding that has evidence, so one accepted
-    bucket cannot hide every other bucket in the template.
+    An entry that only stored a line matches the same id and file at any line. An entry
+    with no evidence does not match a finding that has evidence, so one accepted bucket
+    cannot hide every other bucket in the template. Each check is a set lookup, so a large
+    baseline costs no more per finding than a small one.
     """
     fp = finding_fingerprint(finding)
     if fp in baseline:
         return True
-    for item in baseline:
-        if item.rule_id != fp.rule_id or not _files_match(item.file, fp.file):
-            continue
-        if item.match_file:
-            return True
-        if item.evidence_hash is not None and item.evidence_hash == fp.evidence_hash:
-            return True
-    return False
+    if Fingerprint(fp.rule_id, fp.file, None, None, True) in baseline:  # a line-only entry
+        return True
+    # The same evidence hash stored without its logical_id.
+    return fp.evidence_hash is not None and fp._replace(logical_id=None) in baseline
 
 
 def filter_new_findings(
@@ -277,8 +276,10 @@ def merge_into_baseline(
     """Add all current findings to the baseline set.
 
     A legacy entry (``match_file``) is replaced by the fingerprints of the current findings it
-    matched, so the rewritten file accepts those findings and no others."""
-    updated = {fp for fp in existing if not fp.match_file}
+    matched, so the rewritten file accepts those findings and no others. So is an older absolute
+    path outside the scanned repo (one inside it was made repo-relative on load): it is kept only
+    when a current finding still has that path."""
+    updated = {fp for fp in existing if not fp.match_file and not (fp.file or "").startswith("/")}
     for f in findings:
         updated.add(finding_fingerprint(f))
     return updated

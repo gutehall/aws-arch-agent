@@ -2179,7 +2179,7 @@ def _line_of(text: str, offset: int) -> int:
 def _cf_vpc_cidrs(rel: str, text: str) -> List[tuple[str, int, str, str]]:
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template, nothing to compare
+    except Exception:  # not a readable template, nothing to compare
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     out: List[tuple[str, int, str, str]] = []
@@ -2872,7 +2872,7 @@ def _cf_custom_namespace(rel: str, text: str) -> bool:
     an intrinsic function counts)."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return False
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     for body in (resources.values() if isinstance(resources, dict) else ()):
@@ -3331,7 +3331,7 @@ def _cf_in_place(rel: str, text: str, replacing: bool) -> List[tuple[str, int]]:
         return []
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     out: List[tuple[str, int]] = []
@@ -3733,7 +3733,7 @@ def _cf_dashboard_bodies(rel: str, text: str) -> list[str]:
     """The DashboardBody of each CloudWatch dashboard in a template, as JSON text."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     bodies: list[str] = []
@@ -4229,7 +4229,7 @@ def _cf_public_workloads(rel: str, text: str) -> List[tuple[str, str]]:
     """(resource, type) of CloudFormation resources that name a public subnet."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     if not isinstance(resources, dict):
@@ -4855,7 +4855,7 @@ def _cf_logical_line(text: str, name: str) -> int | None:
 def _cf_incomplete_alarms(rel: str, text: str) -> List[tuple[str, int | None, str]]:
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     found: List[tuple[str, int | None, str]] = []
@@ -4963,7 +4963,7 @@ _ERROR_TERM = re.compile(
 def _cf_error_filter(rel: str, text: str) -> bool:
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return False
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     for body in (resources.values() if isinstance(resources, dict) else ()):
@@ -8083,7 +8083,7 @@ def _cf_fleets(rel: str, text: str) -> List[tuple[str, str, int | None, int | No
     provisioned DynamoDB tables in a CloudFormation template."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     found: List[tuple[str, str, int | None, int | None]] = []
@@ -8308,7 +8308,7 @@ def _alarm_kind(metrics: List[str]) -> str:
 def _cf_policies(rel: str, text: str) -> List[tuple[str, int | None, str | None]]:
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     if not isinstance(resources, dict):
@@ -8901,7 +8901,7 @@ def _cf_min_one(rel: str, text: str) -> List[tuple[str, str, int | None]]:
     """(check, fleet, line) for template fleets whose literal minimum is one."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return []
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     found: List[tuple[str, str, int | None]] = []
@@ -9058,7 +9058,7 @@ def _cf_topic_alarm(rel: str, text: str) -> bool:
     """A template alarm whose AlarmActions Ref or GetAtt an SNS topic in the template."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return False
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     if not isinstance(resources, dict):
@@ -9429,7 +9429,7 @@ def _cf_resources(rel: str, text: str) -> dict[str, dict]:
     """The Resources of a readable CloudFormation template: logical id -> body."""
     try:
         doc = parse_template_text(Path(rel), text)
-    except Exception:  # noqa: BLE001 - not a readable template
+    except Exception:  # not a readable template
         return {}
     resources = doc.get("Resources") if isinstance(doc, dict) else None
     if not isinstance(resources, dict):

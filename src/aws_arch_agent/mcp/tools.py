@@ -173,7 +173,9 @@ class ScanState:
 
     def __init__(self) -> None:
         self.last: ScanRecord | None = None
-        # One scan at a time: the price provider is process-wide.
+        # One scan at a time. Scan settings live in module globals set by context managers
+        # (price provider, Regions, environments, llm settings, tag policy and others), so two
+        # scans at once would read each other's. Keep every scan behind this lock.
         self.lock = threading.Lock()
 
 
@@ -314,7 +316,7 @@ def _rel(record: ScanRecord, f: Finding) -> str | None:
 
 def _baseline(record: ScanRecord) -> tuple[set, str | None]:
     try:
-        accepted = load_baseline(record.repo / DEFAULT_BASELINE_NAME)
+        accepted = load_baseline(record.repo / DEFAULT_BASELINE_NAME, record.repo)
     except BaselineError as exc:
         raise ToolError(str(exc)) from None
     return accepted, legacy_warning(legacy_entries(accepted))

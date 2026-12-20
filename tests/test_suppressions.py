@@ -483,3 +483,40 @@ def test_form_feed_in_source_does_not_shift_directives(tmp_path: Path) -> None:
     )
     f = Finding(id="SEC-001", title="t", recommendation="r", file="app.py", line=4)
     assert apply([f], tmp_path) == [] and f.suppression is not None
+
+
+# --- large files ----------------------------------------------------------------------------------
+
+
+def test_inline_directive_past_200_kb_is_honored(tmp_path: Path) -> None:
+    lines = ["# filler line for a large file"] * 8000  # about 240 KB before the directive
+    lines += ["# aws-arch-agent: ignore SEC-001", "secret = 'x'"]
+    _write(tmp_path, "big.py", "\n".join(lines) + "\n")
+    finding = _finding("SEC-001", "big.py", len(lines))
+    assert (tmp_path / "big.py").stat().st_size > 200_000
+    assert suppressions.apply([finding], tmp_path, TODAY) == []
+    assert finding.suppression is not None and finding.suppression.kind == "inline"
+
+
+def test_metadata_past_200_kb_is_honored(tmp_path: Path) -> None:
+    filler = "".join(f"  Topic{i}:\n    Type: AWS::SNS::Topic\n" for i in range(6000))
+    text = (
+        'AWSTemplateFormatVersion: "2010-09-09"\nResources:\n' + filler
+        + "  Bucket:\n    Type: AWS::S3::Bucket\n    Metadata:\n      aws-arch-agent:\n"
+        "        ignore: [CF-S3-001]\n"
+    )
+    _write(tmp_path, "stack.yaml", text)
+    assert len(text) > 200_000
+    line = text.split("\n").index("  Bucket:") + 1
+    finding = _finding("CF-S3-001", "stack.yaml", line)
+    assert suppressions.apply([finding], tmp_path, TODAY) == []
+    assert finding.suppression == Suppression(kind="metadata")
+
+
+def test_file_over_the_read_cap_warns_and_names_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(suppressions, "MAX_FILE_CHARS", 1_000)
+    _write(tmp_path, "huge.py", "# aws-arch-agent: ignore SEC-001\nsecret = 'x'\n" + "#\n" * 1_000)
+    first, second = _finding("SEC-001", "huge.py", 2), _finding("SEC-002", "huge.py", 2)
+    warnings = suppressions.apply([first, second], tmp_path, TODAY)
+    assert first.suppression is None
+    assert len(warnings) == 1 and "huge.py" in warnings[0] and "not suppressed" in warnings[0]

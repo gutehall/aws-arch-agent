@@ -425,7 +425,7 @@ def _load_tf(path: Path) -> tuple[dict, str, bool, Callable[[Any], Any]]:
 
             doc = hcl2.loads(text)
             normalize = _hcl_value
-    except Exception as exc:  # noqa: BLE001 - any parser error is a bad file
+    except Exception as exc:  # any parser error is a bad file
         raise TerraformError(f"Failed to parse Terraform {path.name}: {exc}") from exc
     if not isinstance(doc, dict):
         raise TerraformError(f"Terraform {path.name} is not an object")
@@ -3401,7 +3401,7 @@ def decode_jsonencode(expr: str) -> Any:
 
     try:
         doc = hcl2.loads(f"__v = {match.group(1)}\n")
-    except Exception:  # noqa: BLE001 - any parser error means "cannot read"
+    except Exception:  # any parser error means "cannot read"
         return UNRESOLVED
     if not isinstance(doc, dict) or "__v" not in doc:
         return UNRESOLVED

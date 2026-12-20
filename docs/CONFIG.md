@@ -182,7 +182,7 @@ Resources:
     Type: AWS::S3::Bucket
 ```
 
-A CloudFormation finding is on the line of its resource's logical ID, so the comment goes on or above that line. In any template (JSON included, and `cdk synth` output from CDK `addMetadata`), the resource's `Metadata` can carry the same thing. Each entry is a rule ID or a mapping with `id`, and optional `reason` and `expires`:
+A CloudFormation finding is on the line of its resource's logical ID, so the comment goes on or above that line. Directives are read from the whole file, up to 5,000,000 characters; a larger file's directives and `Metadata` are not read, and the scan warns and names the file. In any template (JSON included, and `cdk synth` output from CDK `addMetadata`), the resource's `Metadata` can carry the same thing. Each entry is a rule ID or a mapping with `id`, and optional `reason` and `expires`:
 
 ```json
 "SiteBucket": {
@@ -199,7 +199,7 @@ A suppressed finding stays in the report, labelled suppressed with its reason an
 
 A suppression is active through its `expires` day. After that the finding is reported and counts for `--fail-on` again, and the report warnings say `Suppression of <RULE_ID> at <file>:<line> expired on <date>; the finding is reported again.` A directive or Metadata entry that cannot be read (a bad date, no rule IDs, other text) is a warning and suppresses nothing. Like every report warning, these make the run exit 2 unless `--fail-on` or a budget exits 1. A rule ID that matches no finding is ignored. Rule IDs are matched without regard to case.
 
-CloudFormation findings carry the line of their resource's logical ID, but no line is part of a baseline key. Their baseline key is the rule id, the template path relative to the repo, and `logical_id` (the finding evidence, such as `BucketA (AWS::S3::Bucket)`). Two resources of the same rule in one template stay distinct. A baseline written before `logical_id` was stored does not suppress those findings; regenerate it with `--update-baseline`. An older entry that already has `logical_id` and an absolute path still matches when that path ends with the repo-relative path.
+CloudFormation findings carry the line of their resource's logical ID, but no line is part of a baseline key. Their baseline key is the rule id, the template path relative to the repo, and `logical_id` (the finding evidence, such as `BucketA (AWS::S3::Bucket)`). Two resources of the same rule in one template stay distinct. A baseline written before `logical_id` was stored does not suppress those findings; regenerate it with `--update-baseline`. An older entry that already has `logical_id` and an absolute path still matches when that path lies inside the scanned repo and is the same file. An absolute path from another checkout matches nothing; `--update-baseline` drops it and stores the current findings with repo-relative paths. A rewrite keeps the baseline file's permissions.
 
 An older entry that stored a `line` and no evidence (`["SEC-001", "lib/sec.ts", 3]`) accepts every finding of that rule in that file, at any line, including new ones. Loading a baseline with such entries prints a warning with their count. `--update-baseline` rewrites them: each is replaced by the evidence hashes of the findings the scan reports now, so a later finding with other evidence is new.
 

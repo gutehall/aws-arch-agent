@@ -700,5 +700,5 @@ RULE_BEST_PRACTICES: dict[str, tuple[str, ...]] = {
 }
 
 NOT_CHECKED: frozenset[str] = frozenset({
-    
+
 })

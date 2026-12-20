@@ -30,8 +30,8 @@ from typing import Any, Iterable, Literal
 
 from aws_arch_agent.models import Finding, Suppression
 from aws_arch_agent.rules.environments import _glob
-from aws_arch_agent.tools.cfn_yaml import parse_template_with_lines
-from aws_arch_agent.tools.files import read_text_safe
+from aws_arch_agent.tools.cfn_yaml import TEMPLATE_MAX_BYTES, parse_template_with_lines
+from aws_arch_agent.tools.files import FileTooLargeError, read_text_capped
 from aws_arch_agent.tools.paths import normalize_rel_path
 
 _DIRECTIVE = re.compile(r"(?:#|//)\s*aws-arch-agent\s*:\s*ignore(?![\w-])(?P<rest>.*)$", re.IGNORECASE)
@@ -43,6 +43,8 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TAIL = re.compile(r"\s*(?:\*/|-->)\s*$")
 _TEMPLATE_SUFFIXES = {".json", ".yaml", ".yml", ".template"}
 _METADATA_KEY = "aws-arch-agent"
+# A file is read in full to find its directives, up to the size a template may have.
+MAX_FILE_CHARS = TEMPLATE_MAX_BYTES
 
 
 class _Rule:
@@ -153,9 +155,17 @@ class _FileIndex:
     """Directives and Metadata of one file, read once."""
 
     def __init__(self, path: Path):
+        # The whole file, so a directive near the end is seen. A file over the cap is not read
+        # at all (too_large), rather than cut short, so nothing past a cut is silently missed.
+        self.too_large = False
+        try:
+            self._text = read_text_capped(path, MAX_FILE_CHARS, errors="replace")
+        except FileTooLargeError:
+            self._text, self.too_large = "", True
+        except OSError:
+            self._text = ""  # missing or unreadable: nothing to suppress
         # Split on "\n" only: finding lines count "\n", and splitlines() also breaks on \f,
         # \x1c and others, which would put a directive on the wrong line.
-        self._text = read_text_safe(path)
         self.lines = [line.rstrip("\r") for line in self._text.split("\n")]
         self._directives: dict[int, _Rule | str | None] = {}
         self._metadata: dict[int, tuple[str, list[_Rule], list[str]]] | None = None
@@ -209,6 +219,11 @@ def apply(findings: list[Finding], repo_path: Path, today: date | None = None) -
         index = indexes.get(finding.file)
         if index is None:
             index = indexes[finding.file] = _FileIndex(_resolve(finding.file, repo_path))
+            if index.too_large:
+                warn(
+                    f"{finding.file} is larger than {MAX_FILE_CHARS:,} characters: its aws-arch-agent "
+                    "ignore directives and Metadata were not read, so its findings are not suppressed."
+                )
         candidates: list[tuple[_Rule, str]] = []
         for line in (finding.line, finding.line - 1):
             if line < 1:

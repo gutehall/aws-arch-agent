@@ -14,7 +14,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -145,7 +145,7 @@ def render_asff(
         raise AsffError(f"ASFF needs a 12-digit AWS account id, got {account!r}")
     if not region:
         raise AsffError("ASFF needs an AWS Region")
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     fsbp = {c.id: c.control for c in ACCOUNT_CONTROLS if c.control}
     flags = list(accepted) if accepted is not None else [False] * len(findings)
     repo = repo_name(ctx)
@@ -169,7 +169,7 @@ def import_findings(
     Returns (imported, archived, failure messages). Earlier findings are those of the custom
     product whose ProductFields name this repo and whose record is still ACTIVE. archive=False
     skips that step: after a rule crashed, its findings are missing, not fixed."""
-    stamp = now() if now else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    stamp = now() if now else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     current = {item["Id"] for item in asff}
     gone: list[dict[str, Any]] = []
     pages = client.get_paginator("get_findings").paginate(Filters={

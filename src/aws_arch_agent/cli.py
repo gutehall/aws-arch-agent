@@ -222,9 +222,10 @@ def changed_files(repo_path: Path, ref: str) -> set[str]:
     prefix = git("rev-parse", "--show-prefix").strip()
     base = git("merge-base", ref, "HEAD").strip()
     # The merge base against the working tree: committed and uncommitted changes on this branch.
-    names = git("diff", "--name-only", "--diff-filter=ACMR", base, "--", ".").splitlines()
-    names += git("ls-files", "--others", "--exclude-standard", "--full-name", "--", ".").splitlines()
-    return {name[len(prefix):] if prefix and name.startswith(prefix) else name for name in names}
+    # -z: NUL-separated, so a name with a newline or other odd character stays whole.
+    names = git("diff", "--name-only", "-z", "--diff-filter=ACMR", base, "--", ".").split("\0")
+    names += git("ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ".").split("\0")
+    return {name[len(prefix):] if prefix and name.startswith(prefix) else name for name in names if name}
 
 
 def _asff_target(facts: account.AccountFacts | None, region: str | None) -> tuple[str, str]:
@@ -260,7 +261,7 @@ def _import_to_security_hub(
             client, _render_asff(ctx, findings, target, enforce_baseline, accepted),
             repo=asff.repo_name(ctx), account=acct, region=region, archive=archive,
         )
-    except Exception as exc:  # noqa: BLE001 - a failed import is a warning, the scan stands
+    except Exception as exc:  # a failed import is a warning, the scan stands
         return [f"Security Hub import failed: {exc}"]
     console.print(f"Security Hub: {imported} finding(s) imported, {archived} archived ({region})", markup=False)
     out = [f"Security Hub rejected {line}" for line in failed[:20]]
@@ -597,7 +598,7 @@ def analyze(
     accepted_before: set[Fingerprint] | None = None
     if enforce_baseline or update_baseline:
         try:
-            accepted_before = load_baseline(baseline_path)
+            accepted_before = load_baseline(baseline_path, repo_path)
             legacy = legacy_warning(legacy_entries(accepted_before))
             if legacy:
                 console.print(legacy, style="yellow", markup=False, soft_wrap=True)
@@ -650,7 +651,7 @@ def analyze(
             _fail(str(exc))
 
         progress(f"Source: {source}")
-        
+
         if mode_value == "v2" and iac_value == "auto" and source != "cdk" and not cfg.templates:
             # Never run the CDK path on a repo whose IaC it cannot read: that exits 0 having
             # scanned nothing. Terraform has a V2 path; CloudFormation needs --templates.

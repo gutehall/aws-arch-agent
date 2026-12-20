@@ -92,19 +92,19 @@ def _fallback_search(
         regex = re.compile(pattern)
     except re.error:
         return []
-    
+
     # Import iter_files to respect exclusions
     from aws_arch_agent.tools.files import FileTooLargeError, iter_files, read_text_capped
-    
+
     hits: List[Tuple[str, int, str]] = []
-    
+
     # Get files respecting exclusions (node_modules, .git, etc.)
     if allowed is not None:
         all_files = [repo_path / rel for rel in sorted(allowed)]
     else:
         # Same walk and cap as a scan, so a run without ripgrep sees the same files.
         all_files = iter_files(repo_path)
-    
+
     # Filter by extension based on glob
     if glob == "**/*.ts":
         files = [f for f in all_files if f.suffix in {".ts", ".tsx"}]
@@ -112,7 +112,7 @@ def _fallback_search(
         files = [f for f in all_files if f.suffix == _SUFFIX_GLOBS[glob]]
     else:
         files = [f for f in all_files if f.suffix in {".ts", ".tsx", ".py"}]
-    
+
     for fp in sorted(files):
         try:
             text = read_text_capped(fp, FALLBACK_MAX_CHARS, errors="replace")
@@ -157,12 +157,13 @@ def rg(
         allowed = frozenset(rel for rel in allowed if _glob_match(rel, glob))
     if allowed is not None and not allowed:
         return []
-    cmd = ["rg", "--line-number", "--with-filename", "--no-heading", "--hidden", "--glob", "!.git/*"]
+    # --null ends each path with NUL, so a ":" in a file name cannot shift the line number.
+    cmd = ["rg", "--line-number", "--with-filename", "--no-heading", "--null", "--hidden", "--glob", "!.git/*"]
     if glob:
         cmd += ["--glob", glob]
     for ex in effective_excludes:
         cmd += ["--glob", f"!{ex}"]
-    cmd += [pattern, "--"]
+    cmd += ["-e", pattern, "--"]  # -e: a pattern starting with "-" is not read as a flag
     cmd += sorted(allowed) if allowed is not None else ["."]
     try:
         p = subprocess.run(
@@ -184,10 +185,10 @@ def rg(
         return _fallback_search(repo_path, pattern, glob, max_hits, effective_excludes, allowed)
     hits: List[Tuple[str, int, str]] = []
     for line in p.stdout.splitlines():
-        parts = line.split(":", 2)
-        if len(parts) != 3:
+        f, sep, rest = line.partition("\0")
+        ln, colon, txt = rest.partition(":")
+        if not sep or not colon:
             continue
-        f, ln, txt = parts
         rel = normalize_rel_path(f) or f
         if allowed is not None and (rel not in allowed or (glob and not _glob_match(rel, glob))):
             continue
