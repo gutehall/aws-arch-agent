@@ -1,6 +1,7 @@
 """ripgrep output is decoded as UTF-8 regardless of the OS locale."""
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,10 @@ def test_rg_reads_non_ascii_source(tmp_path: Path) -> None:
     assert hits == [("stack.ts", 1, "// Ångström café")]
 
 
+# Windows forbids ":" in file names; there the leading-dash part still runs.
+COLON_NAME = "a.ts" if sys.platform == "win32" else "a:1:b.ts"
+
+
 def test_rg_passes_a_leading_dash_pattern_with_e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
 
@@ -46,15 +51,15 @@ def test_rg_passes_a_leading_dash_pattern_with_e(tmp_path: Path, monkeypatch: py
 
 @pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 def test_rg_leading_dash_pattern_and_colon_in_file_name(tmp_path: Path) -> None:
-    (tmp_path / "a:1:b.ts").write_text("x\n-flag here\n", encoding="utf-8")
-    assert rg_mod.rg(tmp_path, "-flag") == [("a:1:b.ts", 2, "-flag here")]
+    (tmp_path / COLON_NAME).write_text("x\n-flag here\n", encoding="utf-8")
+    assert rg_mod.rg(tmp_path, "-flag") == [(COLON_NAME, 2, "-flag here")]
 
 
 def test_fallback_matches_rg_for_leading_dash_and_colon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "a:1:b.ts").write_text("x\n-flag here\n", encoding="utf-8")
+    (tmp_path / COLON_NAME).write_text("x\n-flag here\n", encoding="utf-8")
 
     def missing(*_args: object, **_kwargs: object) -> None:
         raise FileNotFoundError("rg")
 
     monkeypatch.setattr(rg_mod.subprocess, "run", missing)
-    assert rg_mod.rg(tmp_path, "-flag") == [("a:1:b.ts", 2, "-flag here")]
+    assert rg_mod.rg(tmp_path, "-flag") == [(COLON_NAME, 2, "-flag here")]
