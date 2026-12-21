@@ -3799,7 +3799,9 @@ def dashboard_content(repo_path: Path) -> tuple[list[str], bool, list[str]]:
             workload = True
         for part in _dashboard_texts(rel, text):
             shows, seen = _body_workload(part)
-            workload = workload or shows
+            # A CDK file is read whole, so any two-string array (IAM actions) would look like a
+            # metric: there the workload metric comes from _workload_metric_text alone.
+            workload = workload or (shows and not cdk)
             host.extend(name for name in seen if name not in host)
     return files, workload, host
 
@@ -6520,6 +6522,8 @@ _RETENTION = re.compile(
     r"|\bRetentionInDays\b|\bretention_in_days\b|\bretentionPeriod\b|\bretention_period\b"
     r"|\bDeleteAfterDays\b|\bdelete_after\b|\bdeleteAfter\b"
 )
+# CloudWatch log group retention: logs are not a classified data store (REPO-146).
+_LOG_RETENTION = re.compile(r"\bRetentionInDays\b|\bretention_in_days\b")
 
 
 class ClassifiedDataWithoutLifecycle(_RepoRule):
@@ -6540,7 +6544,8 @@ class ClassifiedDataWithoutLifecycle(_RepoRule):
         found: List[str] = []
         for rel, text in iac_texts(repo_path):
             kinds = [name for name, pattern in _DATA_STORES if pattern.search(text)]
-            if not kinds or _RETENTION.search(text):
+            if not kinds or any(not _LOG_RETENTION.fullmatch(m.group(0))
+                                for m in _RETENTION.finditer(text)):
                 continue
             if app or _CLASS_TAG.search(text):
                 found.append(f"{kinds[0]} in {rel}")
@@ -6705,6 +6710,27 @@ _VOLUME_SIZE = re.compile(
     r"(?<![A-Za-z])[\"']?(?:Size|VolumeSize)[\"']?\s*:\s*[\"']?(\d+)|\b(?:size|volume_size)\s*=\s*(\d+)"
     r"|\b(?:size|volumeSize)\s*[:=]\s*(?:\w+\.)?Size\.gibibytes\((\d+)\)"
 )
+
+
+def _volume_sizes(rel: str, text: str) -> list[int]:
+    """The literal sizes (GiB) of the EBS volumes declared in a file, read inside each
+    volume's own declaration, so a Lambda ephemeral_storage size is not one."""
+    resources = _cf_resources(rel, text) if rel.endswith((".json", ".yaml", ".yml", ".template")) else {}
+    if resources:
+        sizes = (_props(body).get("Size") for body in resources.values()
+                 if body.get("Type") == "AWS::EC2::Volume")
+        return [int(v) for v in sizes if type(v) is int or (type(v) is str and v.isdecimal())]
+    out: list[int] = []
+    for decl in _VOLUME_DECL.finditer(text):
+        if decl.group(0).endswith("("):
+            block = _braced(text, decl.end() - 1, "(", ")")  # CDK: the construct's arguments
+        else:
+            brace = text.find("{", decl.end())
+            block = _braced(text, brace) if brace != -1 else ""
+        out.extend(int(next(g for g in m.groups() if g)) for m in _VOLUME_SIZE.finditer(block))
+    return out
+
+
 _VOLUME_GROWS = re.compile(
     r"ebs[-_]autoscale|\bModifyVolume\b|\bmodify-volume\b|\bresize2fs\b|\bgrowpart\b"
     r"|\bxfs_growfs\b|\bElasticVolumes\b"
@@ -6793,8 +6819,7 @@ class BlockStorageFixedAndLarge(_RepoRule):
                 return []
             if found is not None or not _VOLUME_DECL.search(text):
                 continue
-            for match in _VOLUME_SIZE.finditer(text):
-                size = int(next(g for g in match.groups() if g))
+            for size in _volume_sizes(rel, text):
                 if size >= _LARGE_VOLUME_GIB:
                     found = (rel, size)
                     break
@@ -8162,7 +8187,7 @@ def _cdk_literal(args: str, key: str) -> tuple[bool, int | None]:
 
 def _cdk_group_size(cls: str, args: str) -> tuple[bool, int | None]:
     """(judged, fixed size) of a CDK Auto Scaling group. An AutoScalingGroup defaults to a
-    minimum of 1 and a maximum of max(minimum, 1)."""
+    minimum of 1 and a maximum of desiredCapacity, else max(minimum, 1)."""
     keys = ("min_?[sS]ize", "max_?[sS]ize") if cls.startswith("Cfn") else (
         "min_?[cC]apacity", "max_?[cC]apacity")
     (has_low, low), (has_high, high) = (_cdk_literal(args, k) for k in keys)
@@ -8171,7 +8196,14 @@ def _cdk_group_size(cls: str, args: str) -> tuple[bool, int | None]:
     if not (has_low and has_high) and (cls.startswith("Cfn") or _SPREAD.search(args)):
         return False, None
     floor = low if low is not None else 1
-    ceiling = high if high is not None else max(floor, 1)
+    default_ceiling = max(floor, 1)
+    if not has_high and not cls.startswith("Cfn"):
+        has_desired, desired = _cdk_literal(args, "desired_?[cC]apacity")
+        if has_desired and desired is None:
+            return False, None
+        if desired is not None:
+            default_ceiling = desired
+    ceiling = high if high is not None else default_ceiling
     return True, _same_size(floor, ceiling)
 
 
@@ -8183,7 +8215,8 @@ def _cdk_provisioned_table(cls: str, args: str) -> bool:
             return True
         if re.search(r"\bbilling_?[mM]ode\s*[:=]", args):
             return False
-        return bool(re.search(r"\b(?:read|write)_?[cC]apacity\s*[:=]", args))
+        # The L2 Table defaults to PROVISIONED (5/5), or to PAY_PER_REQUEST with replicas.
+        return not re.search(r"\breplication_?[rR]egions\s*[:=]", args)
     if not re.search(r"\bkey_?[sS]chema\b", args):
         return False
     if re.search(r"\bbilling_?[mM]ode\s*[:=]\s*['\"]PROVISIONED['\"]", args):
@@ -10939,8 +10972,16 @@ _DECLARES = re.compile(
     r"|\b\w+\.[A-Z]\w*\(\s*(?:this|self|scope)\s*,"
 )
 _END_DATE_TAG = _tag_key(
-    r"(?:expiry[-_ ]?date|expiry|expires|expiration|end[-_ ]?date|delete[-_ ]?after|ttl)"
+    r"(?:expiry[-_ ]?date|expiry|expires|expiration|end[-_ ]?date|delete[-_ ]?after)"
 )
+# A ttl tag. A bare `ttl = 300` or `"TTL": "300"` is a DNS or cache TTL, not an end date, so
+# outside a Key: entry or a CDK add() the value must not be a plain number.
+_TTL_TAG = re.compile(
+    r"[\"']?Key[\"']?\s*:\s*[\"']?ttl[\"']?\s*(?:,|$)|\.add\(\s*['\"]ttl['\"]"
+    r"|(?:^\s*|[{,]\s*)[\"']?ttl[\"']?\s*[:=]\s*[\"'](?!\d+[\"'])",  # a quoted, non-numeric value
+    re.IGNORECASE | re.MULTILINE,
+)
+_FEATURE_FLAG_WORDS = frozenset({"flag", "flags", "toggle", "toggles"})
 _ENV_TAG = _tag_key(r"(?:environment|env|stage)")
 
 
@@ -10949,7 +10990,11 @@ def _temporary(name: str) -> bool:
     if env == "prod":
         return False
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name).lower()
-    if _TEMP_WORDS & set(re.split(r"[^a-z0-9]+", spaced)):
+    words = re.split(r"[^a-z0-9]+", spaced)
+    # feature-flags is a long-lived service, not a feature branch stack.
+    temp = {w for i, w in enumerate(words) if w in _TEMP_WORDS
+            and not (w == "feature" and i + 1 < len(words) and words[i + 1] in _FEATURE_FLAG_WORDS)}
+    if temp:
         return True
     # A pull request preview: pr-12, pr12, PR_12.
     return re.search(r"(?:^|[^a-z0-9])pr[-_]?\d+(?![a-z])", spaced) is not None
@@ -10973,7 +11018,8 @@ def temporary_stacks(repo_path: Path) -> List[tuple[str, bool, bool]]:
         if not places:
             continue
         tags = text if not _temporary(rel) else by_dir[rel.rpartition("/")[0]]
-        end, env = bool(_END_DATE_TAG.search(tags)), bool(_ENV_TAG.search(tags))
+        end = bool(_END_DATE_TAG.search(tags) or _TTL_TAG.search(tags))
+        env = bool(_ENV_TAG.search(tags))
         found.extend((place, end, env) for place in places)
     return found
 
@@ -11582,7 +11628,11 @@ def marketplace_uses(repo_path: Path) -> List[str]:
             args = _braced(text, match.end() - 1, "(", ")")
             if _MARKETPLACE_OWNER.search(args):
                 found.append(f"Marketplace AMI lookup in {rel}:{_line_of(text, match.start())}")
-        if not _TF_AMI.search(text):
+        # In app code a productCode field is a business value; only IaC files, or code that
+        # names aws-marketplace, hold a Marketplace product code.
+        in_iac = rel.endswith(".tf") or _MARKETPLACE_OWNER.search(text) or (
+            rel.endswith((".json", ".yaml", ".yml", ".template")) and _cf_resources(rel, text))
+        if in_iac and not _TF_AMI.search(text):
             for match in _PRODUCT_CODE.finditer(text):
                 found.append(f"product code in {rel}:{_line_of(text, match.start())}")
         if _MARKETPLACE_PRODUCT.search(text):
@@ -11808,8 +11858,13 @@ def _cross_az_sites(rel: str, text: str) -> List[tuple[str, int | None]]:
     for kind, pattern in _CROSS_AZ_PATTERNS:
         for match in _hits(pattern, rel, text):
             found.append((kind, _line_of(text, match.start())))
-    if len(re.findall(r"[\"']?DBClusterIdentifier[\"']?\s*:", text)) > 1 \
-            or len(re.findall(r"resource\s+\"aws_rds_cluster_instance\"", text)) > 1:
+    # A cluster's instances, not the DBCluster (it sets DBClusterIdentifier too): readers
+    # exist when there is more than one.
+    resources = _cf_resources(rel, text)
+    members = sum(1 for body in resources.values()
+                  if body.get("Type") == "AWS::RDS::DBInstance" and "DBClusterIdentifier" in _props(body)) \
+        if resources else len(re.findall(r"[\"']?DBClusterIdentifier[\"']?\s*:", text))
+    if members > 1 or len(re.findall(r"resource\s+\"aws_rds_cluster_instance\"", text)) > 1:
         first = re.search(r"[\"']?DBClusterIdentifier[\"']?\s*:|aws_rds_cluster_instance", text)
         found.append(("Aurora cluster with readers",
                       _line_of(text, first.start()) if first else None))
@@ -11934,6 +11989,16 @@ _ENDPOINT_UNREADABLE = re.compile(
     r"(?:ServiceName|service_name)[\"']?\s*[:=]\s*(?:var\.|local\.|data\.|!Ref\b|!Sub\b"
     r"|\{\s*[\"']?Ref\b|[A-Za-z_]\w*\.)"
 )
+
+
+def _unreadable_endpoint(text: str, offset: int) -> bool:
+    """Whether the ServiceName at offset names no service the scan can read. A !Sub or bare
+    YAML value that still ends in .s3 or .dynamodb on the same line is readable."""
+    end = text.find("\n", offset)
+    line = text[text.rfind("\n", 0, offset) + 1:end if end != -1 else len(text)]
+    return not any(pattern.search(line) for pattern in _ENDPOINT_SERVICE.values())
+
+
 _S3_USE = re.compile(
     _cf_type(r"S3::Bucket") + r"|resource\s+\"aws_s3_bucket\"|\bs3\.(?:Cfn)?Bucket\("
     r"|\bBucket\.from\w+\(|[\"']s3:"
@@ -12025,7 +12090,7 @@ def unavoidable_transfer(repo_path: Path) -> List[str]:
         one_az = one_az or _ONE_AZ.search(text) is not None
         if _VPC_ENDPOINT.search(text):
             endpoint = True
-            if _ENDPOINT_UNREADABLE.search(text):
+            if any(_unreadable_endpoint(text, m.start()) for m in _ENDPOINT_UNREADABLE.finditer(text)):
                 covered |= {"S3", "DynamoDB"}
         for service, pattern in _ENDPOINT_SERVICE.items():
             if pattern.search(text):
@@ -12352,7 +12417,9 @@ _CDK_ASSIGNED = re.compile(
 
 
 def _word_count(name: str, text: str) -> int:
-    return len(re.findall(rf"(?<![\w$.-]){re.escape(name)}(?![\w-])", text))
+    """How often a logical id appears as a whole word. `::Name` inside a Type value
+    (AWS::ElasticLoadBalancingV2::LoadBalancer) is not a mention."""
+    return len(re.findall(rf"(?<![\w$.:-]){re.escape(name)}(?![\w-])", text))
 
 
 def _cdk_unused(rel: str, text: str, kind: str, pattern: str) -> Iterator[tuple[str, int]]:
@@ -12363,7 +12430,13 @@ def _cdk_unused(rel: str, text: str, kind: str, pattern: str) -> Iterator[tuple[
         prefix = re.sub(r"\bnew\s+$", "", text[start:match.start()])
         assigned = _CDK_ASSIGNED.match(prefix)
         if assigned:
-            if _word_count(assigned.group(1), text) <= 1:
+            # _refs counts this.lb / self.lb uses too; a TypeScript field declaration
+            # (public readonly lb: ...) is not a use.
+            name = assigned.group(1)
+            declared = len(re.findall(
+                rf"\b(?:public|private|protected|readonly)\s+(?:readonly\s+)?{re.escape(name)}\s*[?!]?\s*[:;]",
+                text))
+            if _refs(name, text) - declared <= 1:
                 yield assigned.group(1), _line_of(text, match.start())
         elif not prefix.strip():
             before = text[:start].rstrip()
