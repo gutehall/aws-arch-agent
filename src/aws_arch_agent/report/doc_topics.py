@@ -63,8 +63,8 @@ TOPICS: dict[str, tuple[str, str, str, str]] = {
         "/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html",
     ),
     "nlb_tls": (
-        "NLB: TLS listeners",
-        "/elasticloadbalancing/latest/network/create-tls-listener.html",
+        "NLB: security policies for TLS listeners",
+        "/elasticloadbalancing/latest/network/describe-ssl-policies.html",
         "Well-Architected SEC09-BP02: Enforce encryption in transit",
         "/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html",
     ),
