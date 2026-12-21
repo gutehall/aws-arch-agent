@@ -62,6 +62,12 @@ TOPICS: dict[str, tuple[str, str, str, str]] = {
         "Well-Architected SEC09-BP02: Enforce encryption in transit",
         "/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html",
     ),
+    "nlb_tls": (
+        "NLB: security policies for TLS listeners",
+        "/elasticloadbalancing/latest/network/describe-ssl-policies.html",
+        "Well-Architected SEC09-BP02: Enforce encryption in transit",
+        "/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html",
+    ),
     "apigw_access_logs": (
         "API Gateway: CloudWatch logging for REST APIs",
         "/apigateway/latest/developerguide/set-up-logging.html",
@@ -101,6 +107,12 @@ TOPICS: dict[str, tuple[str, str, str, str]] = {
     "apigw_throttling": (
         "API Gateway: throttle requests",
         "/apigateway/latest/developerguide/api-gateway-request-throttling.html",
+        "Well-Architected REL05-BP02: Throttle requests",
+        "/wellarchitected/latest/reliability-pillar/rel_mitigate_interaction_failure_throttle_requests.html",
+    ),
+    "apigw_v2_throttling": (
+        "API Gateway: throttle requests to HTTP APIs",
+        "/apigateway/latest/developerguide/http-api-throttling.html",
         "Well-Architected REL05-BP02: Throttle requests",
         "/wellarchitected/latest/reliability-pillar/rel_mitigate_interaction_failure_throttle_requests.html",
     ),
@@ -827,8 +839,8 @@ TOPICS: dict[str, tuple[str, str, str, str]] = {
     "dms_upgrades": (
         "AWS DMS: modifying a replication instance",
         "/dms/latest/userguide/CHAP_ReplicationInstance.Modifying.html",
-        "Well-Architected SEC06-BP02: Provision compute from hardened images",
-        "/wellarchitected/latest/security-pillar/sec_protect_compute_hardened_images.html",
+        "Well-Architected SEC06-BP01: Perform vulnerability management",
+        "/wellarchitected/latest/security-pillar/sec_protect_compute_vulnerability_management.html",
     ),
     "emr_at_rest": (
         "Amazon EMR: encryption options",
@@ -1533,8 +1545,8 @@ TOPICS: dict[str, tuple[str, str, str, str]] = {
         "/wellarchitected/latest/security-pillar/sec_protect_data_rest_encrypt.html",
     ),
     "resource_policy_any": (
-        "Lambda: resource-based policies",
-        "/lambda/latest/dg/access-control-resource-based.html",
+        "IAM: identity-based and resource-based policies",
+        "/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
         "Well-Architected SEC03-BP07: Analyze public and cross-account access",
         "/wellarchitected/latest/security-pillar/sec_permissions_analyze_cross_account.html",
     ),
@@ -4724,7 +4736,7 @@ RULE_TOPICS: dict[str, str] = {
     "CF-ALB-001": "alb_logs",
     "CF-ALB-002": "alb_redirect",
     "CF-ALB-003": "alb_tls",
-    "CF-NLB-001": "alb_tls",
+    "CF-NLB-001": "nlb_tls",
     "CF-ALB-004": "alb_attributes",
     "CF-ALB-005": "alb_deletion_protection",
     "CF-ALB-006": "alb_attributes",
@@ -4751,7 +4763,7 @@ RULE_TOPICS: dict[str, str] = {
     "CF-APIGW-008": "apigw_caching",
     "CF-APIGW-009": "apigw_client_cert",
     "CF-APIGW-V2-003": "apigw_v2_auth",
-    "CF-APIGW-V2-004": "apigw_throttling",
+    "CF-APIGW-V2-004": "apigw_v2_throttling",
     "CF-APIGW-002": "apigw_xray",
     "CF-APIGW-V2-001": "apigw_v2_access_logs",
     "CF-APIGW-V2-002": "apigw_xray",

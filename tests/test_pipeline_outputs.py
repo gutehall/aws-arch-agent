@@ -101,7 +101,10 @@ def test_codequality_entries_have_the_gitlab_fields(tmp_path: Path) -> None:
         assert entry["severity"] in {"major", "minor", "info"}
         assert entry["location"]["path"] and entry["location"]["lines"]["begin"] >= 1
     assert any(e["check_name"] == "CF-SG-001" and e["location"]["path"] == "stack.template.json" for e in data)
-    assert all(e["location"]["path"] == "." for e in data if e["check_name"].startswith("REPO-"))
+    # A repo rule with no file sits at the repo root; one that names a file (REPO-154) points at it.
+    assert all(e["location"]["path"] in (".", "stack.template.json")
+               for e in data if e["check_name"].startswith("REPO-"))
+    assert any(e["location"]["path"] == "." for e in data if e["check_name"].startswith("REPO-"))
 
 
 def test_codequality_fingerprint_and_severity_follow_sarif() -> None:

@@ -12,6 +12,7 @@ from string import Template
 from typing import Literal
 
 from aws_arch_agent.models import Finding
+from aws_arch_agent.rules import eks_versions
 
 FixLanguage = Literal["cloudformation", "terraform"]
 
@@ -79,6 +80,13 @@ _CLOUDFORMATION: dict[str, str] = {
   Type: AWS::RDS::DBInstance
   Properties:
     MultiAZ: true""",
+    "CF-RDS-003:AWS::RDS::DBCluster": """# Aurora fails over to a replica: add a second instance to $name.
+${name}Reader:
+  Type: AWS::RDS::DBInstance
+  Properties:
+    DBClusterIdentifier: !Ref $name
+    Engine: aurora-postgresql # the cluster's engine
+    DBInstanceClass: db.r6g.large # the writer's class""",
     "CF-RDS-004": """$name:
   Type: $type
   Properties:
@@ -465,6 +473,12 @@ resource "aws_s3_bucket_policy" "$tf_name" {
 }""",
     "CF-RDS-003": """resource "aws_db_instance" "$tf_name" {
   multi_az = true
+}""",
+    "CF-RDS-003:aws_rds_cluster": """# Aurora fails over to a replica: add a second instance to the cluster.
+resource "aws_rds_cluster_instance" "${tf_name}_reader" {
+  cluster_identifier = aws_rds_cluster.$tf_name.id
+  engine             = aws_rds_cluster.$tf_name.engine
+  instance_class     = "db.r6g.large" # the writer's class
 }""",
     "CF-RDS-004": """resource "$tf_type" "$tf_name" {
   publicly_accessible = false
@@ -1222,6 +1236,14 @@ _CF_TAGS = """$name:
       - Key: CostCenter # every key in tags.required
         Value: '1234'"""
 _CLOUDFORMATION["CF-TAG-001"] = _CF_TAGS
+# These types take Tags as a map, not a list of Key/Value.
+for _map_tagged in ("AWS::MSK::Cluster", "AWS::ApiGatewayV2::Api", "AWS::EKS::Nodegroup"):
+    _CLOUDFORMATION[f"CF-TAG-001:{_map_tagged}"] = """$name:
+  Type: $type
+  Properties:
+    # keep the other properties as they are
+    Tags:
+      CostCenter: '1234' # every key in tags.required"""
 _CLOUDFORMATION["CF-TAG-001:AWS::EFS::FileSystem"] = _CF_TAGS.replace("    Tags:", "    FileSystemTags:")
 _CLOUDFORMATION["CF-TAG-001:AWS::Cognito::UserPool"] = """$name:
   Type: AWS::Cognito::UserPool
@@ -2417,7 +2439,11 @@ _CLOUDFORMATION["CF-EMR-002:AWS::EMR::SecurityConfiguration"] = """$name:
         EnableInTransitEncryption: true
         AtRestEncryptionConfiguration:
           S3EncryptionConfiguration:
-            EncryptionMode: SSE-S3"""
+            EncryptionMode: SSE-S3
+        InTransitEncryptionConfiguration:
+          TLSCertificateConfiguration:
+            CertificateProviderType: PEM
+            S3Object: s3://my-bucket/certs.zip"""
 _CLOUDFORMATION["CF-EMR-003"] = """$name:
   Type: AWS::EMR::SecurityConfiguration
   Properties:
@@ -2425,6 +2451,9 @@ _CLOUDFORMATION["CF-EMR-003"] = """$name:
       EncryptionConfiguration:
         EnableAtRestEncryption: true
         EnableInTransitEncryption: true
+        AtRestEncryptionConfiguration:
+          S3EncryptionConfiguration:
+            EncryptionMode: SSE-S3
         InTransitEncryptionConfiguration:
           TLSCertificateConfiguration:
             CertificateProviderType: PEM
@@ -3461,6 +3490,12 @@ _TERRAFORM["CF-EMR-002:aws_emr_security_configuration"] = """resource "aws_emr_s
           EncryptionMode = "SSE-S3"
         }
       }
+      InTransitEncryptionConfiguration = {
+        TLSCertificateConfiguration = {
+          CertificateProviderType = "PEM"
+          S3Object                = "s3://my-bucket/certs.zip"
+        }
+      }
     }
   })
 }"""
@@ -3469,6 +3504,11 @@ _TERRAFORM["CF-EMR-003"] = """resource "aws_emr_security_configuration" "$tf_nam
     EncryptionConfiguration = {
       EnableAtRestEncryption    = true
       EnableInTransitEncryption = true
+      AtRestEncryptionConfiguration = {
+        S3EncryptionConfiguration = {
+          EncryptionMode = "SSE-S3"
+        }
+      }
       InTransitEncryptionConfiguration = {
         TLSCertificateConfiguration = {
           CertificateProviderType = "PEM"
@@ -4276,7 +4316,7 @@ _CLOUDFORMATION["CF-SG-002"] = """$name:
       - IpProtocol: tcp
         FromPort: 443
         ToPort: 443
-        CidrIp: 0.0.0.0/0"""
+        CidrIp: 10.0.0.0/16  # the clients that need it; 0.0.0.0/0 only for a public HTTPS endpoint"""
 _CLOUDFORMATION["CF-SG-002:AWS::EC2::SecurityGroupIngress"] = """$name:
   Type: AWS::EC2::SecurityGroupIngress
   Properties:
@@ -4284,7 +4324,7 @@ _CLOUDFORMATION["CF-SG-002:AWS::EC2::SecurityGroupIngress"] = """$name:
     IpProtocol: tcp  # one protocol and port, not -1
     FromPort: 443
     ToPort: 443
-    CidrIp: 0.0.0.0/0"""
+    CidrIp: 10.0.0.0/16  # the clients that need it; 0.0.0.0/0 only for a public HTTPS endpoint"""
 _CLOUDFORMATION["CF-SG-003"] = """$name:
   Type: AWS::EC2::SecurityGroup
   Properties:
@@ -4331,14 +4371,15 @@ _CLOUDFORMATION["CF-TGW-002"] = """TransitGatewayFlowLog:
     ResourceType: TransitGateway
     ResourceId: !Ref $name
     LogDestinationType: s3
-    LogDestination: !GetAtt FlowLogBucket.Arn"""
+    LogDestination: !GetAtt FlowLogBucket.Arn
+    MaxAggregationInterval: 60  # the only interval transit gateway flow logs accept"""
 _TERRAFORM["CF-SG-002"] = """# Replace the all-ports 0.0.0.0/0 (or ::/0) ingress with the ports the service needs.
 resource "aws_security_group" "$tf_name" {
   ingress {
     protocol    = "tcp"
     from_port   = 443
     to_port     = 443
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = ["10.0.0.0/16"] # the clients that need it; 0.0.0.0/0 only for a public HTTPS endpoint
   }
 }"""
 _TERRAFORM["CF-SG-002:aws_security_group_rule"] = """resource "aws_security_group_rule" "$tf_name" {
@@ -4347,14 +4388,14 @@ _TERRAFORM["CF-SG-002:aws_security_group_rule"] = """resource "aws_security_grou
   protocol          = "tcp" # one protocol and port, not -1
   from_port         = 443
   to_port           = 443
-  cidr_blocks       = ["0.0.0.0/0"]
+  cidr_blocks       = ["10.0.0.0/16"] # the clients that need it; 0.0.0.0/0 only for a public HTTPS endpoint
 }"""
 _TERRAFORM["CF-SG-002:aws_vpc_security_group_ingress_rule"] = """resource "aws_vpc_security_group_ingress_rule" "$tf_name" {
   security_group_id = aws_security_group.example.id
   ip_protocol       = "tcp" # one protocol and port, not -1
   from_port         = 443
   to_port           = 443
-  cidr_ipv4         = "0.0.0.0/0"
+  cidr_ipv4         = "10.0.0.0/16" # the clients that need it; 0.0.0.0/0 only for a public HTTPS endpoint
 }"""
 _TERRAFORM["CF-SG-003"] = """# Replace the allow-all egress with what the workload calls.
 resource "aws_security_group" "$tf_name" {
@@ -4412,9 +4453,10 @@ _TERRAFORM["CF-TGW-001"] = """resource "aws_ec2_transit_gateway" "$tf_name" {
   auto_accept_shared_attachments = "disable"
 }"""
 _TERRAFORM["CF-TGW-002"] = """resource "aws_flow_log" "$tf_name" {
-  transit_gateway_id   = aws_ec2_transit_gateway.$tf_name.id
-  log_destination_type = "s3"
-  log_destination      = aws_s3_bucket.flow_logs.arn
+  transit_gateway_id       = aws_ec2_transit_gateway.$tf_name.id
+  log_destination_type     = "s3"
+  log_destination          = aws_s3_bucket.flow_logs.arn
+  max_aggregation_interval = 60 # the only interval transit gateway flow logs accept
 }"""
 
 _CLOUDFORMATION["CF-EIP-001"] = """# Not needed: delete $name to release the address. Needed: attach it.
@@ -4622,7 +4664,7 @@ _CLOUDFORMATION.update({
   Type: AWS::EKS::Cluster
   Properties:
     # keep the other properties as they are; upgrade one minor version at a time
-    Version: '1.34'""",
+    Version: '1.$eks_minor'""",
 })
 _TERRAFORM.update({
     "CF-ECR-001": """resource "aws_ecr_repository" "$tf_name" {
@@ -4742,7 +4784,7 @@ _TERRAFORM.update({
 }""",
     "CF-EKS-004": """resource "aws_eks_cluster" "$tf_name" {
   # keep the other arguments as they are; upgrade one minor version at a time
-  version = "1.34"
+  version = "1.$eks_minor"
 }""",
 })
 
@@ -5315,7 +5357,8 @@ def attach_fixes(findings: list[Finding], language: FixLanguage) -> list[Finding
         if snippet is not None:
             move = _MOVE_TO.search(finding.recommendation or "")
             names["runtime"] = move.group("runtime") if move else "<a supported runtime>"
-            finding.suggested_code = Template(snippet).substitute(names)
+            finding.suggested_code = Template(snippet).substitute(
+                names, eks_minor=str(eks_versions.oldest_supported()))
         finding.recommendation = strip_cdk_hint(finding.recommendation)
     return findings
 
