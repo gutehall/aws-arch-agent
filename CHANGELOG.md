@@ -2,6 +2,16 @@
 
 New releases go at the top. See [CONTRIBUTING.md](CONTRIBUTING.md#releases) for when to cut one and how the version is bumped.
 
+## v1.5.2 - 2026-12-21
+
+No CLI flag or report schema changes. Scan results change: false positives and negatives in many rules are fixed, so pin before upgrading.
+
+### Fixes
+
+- Ten repo rules read their evidence more precisely. REPO-153 reads EBS sizes inside each volume; REPO-094 counts Aurora instances, not the cluster; REPO-099 counts `this.`/`self.` uses and a logical id equal to its type name; REPO-092 reads product codes only in IaC; REPO-049/061 use CDK `desiredCapacity`, and an L2 `dynamodb.Table` with no `billingMode` now counts as provisioned (new findings in some CDK repos); REPO-085 skips `feature-flags` paths and numeric TTLs; REPO-095 judges each endpoint line; REPO-030 ignores IAM action arrays in CDK files; REPO-146 ignores log-group retention (#151)
+- Logic fixes in the large rule files. CloudFormation boolean, intrinsic and unset handling (RDS, CloudTrail, DynamoDB, SQS, API Gateway, S3, Lambda); CF-ALB-001 skips Gateway Load Balancers; CF-LAM-010 covers Java 11+; CF-SG-001 skips port-less protocols; several repo rules match narrower patterns and REPO-154/056 report file and line; fix snippets track the oldest supported EKS version and gain Aurora reader and tag-map forms; new doc links for NLB TLS policies and HTTP API throttling (#150)
+- Suppressions and template `Metadata` are read from the whole file (up to the 5 MB cap); a bad `OLLAMA_KEEP_ALIVE` is ignored with a warning; the MCP server re-probes Ollama each scan; ripgrep output with `:` in file names parses correctly; baseline absolute paths match only the same file, and rewrites keep the file mode (#149)
+
 ## v1.5.1 - 2026-12-03
 
 No CLI flag or report schema changes. New optional extras (`mcp`, `bedrock`) and a new entry point (`aws-arch-agent-mcp`); a default install is unchanged.
