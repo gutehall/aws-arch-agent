@@ -823,7 +823,8 @@ def test_v2_templates_path_keeps_a_template_the_theme_hid_out_of_the_prompt(
     _, _, plain, _ = analyze_v2(tmp_path, use_llm=False, **args)
     assert any(f.file == "infra/loud.yaml" for f in plain)
     _, _, findings, _ = analyze_v2(tmp_path, theme_filter=HIDDEN_BY_THEME, **args)
-    assert not any(f.file == "infra/loud.yaml" for f in findings)
+    # Repo rules may still name the file (REPO-154 is a sustainability rule); template checks may not.
+    assert not any(f.file == "infra/loud.yaml" and f.id.startswith("CF-") for f in findings)
     prompt = fake.asked(HYPOTHESIS_SYSTEM)[0]
     assert "File: infra/loud.yaml" not in prompt
     assert "File: infra/quiet.yaml" in prompt

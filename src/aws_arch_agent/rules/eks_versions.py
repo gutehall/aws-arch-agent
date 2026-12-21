@@ -44,3 +44,12 @@ def past_standard_support(minor: int, today: date | None = None) -> tuple[bool, 
     if end is None:
         return False, None
     return end < (today or date.today()), end
+
+
+def oldest_supported(today: date | None = None) -> int:
+    """The oldest listed 1.x minor still in standard support: the upgrade target a fix names.
+    The newest listed minor when the list has run out."""
+    day = today or date.today()
+    ends = _support_ends()
+    current = [minor for minor, end in ends.items() if end >= day]
+    return min(current) if current else max(ends)

@@ -2088,7 +2088,11 @@ _CDK_NAT_GATEWAYS = re.compile(r"\b(?:natGateways\s*:|nat_gateways\s*=)\s*(\d+)\
 def declared_limits(repo_path: Path) -> dict[str, list[tuple[str, int]]]:
     """Per limit, the (file, amount) of each literal the IaC declares."""
     limits: dict[str, list[tuple[str, int]]] = {"lambda_concurrency": [], "elastic_ips": []}
-    for rel, text in iac_texts(repo_path):
+    texts = list(iac_texts(repo_path))
+    names = {rel for rel, _text in texts}
+    for rel, text in texts:
+        if rel.endswith(".js") and rel[:-3] + ".ts" in names:
+            continue  # compiled output of the .ts source: the same declaration
         reserved = sum(int(m.group(1)) for m in _RESERVED_CONCURRENCY.finditer(text))
         if reserved:
             limits["lambda_concurrency"].append((rel, reserved))
@@ -2409,7 +2413,8 @@ _LITERAL_URL_CALL = re.compile(
 )
 # Hosts that are local or are AWS endpoints: not a third-party dependency to name.
 _LOCAL_HOST = re.compile(
-    r"^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|169\.254\.169\.254|\[::1?\])$"
+    r"^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|169\.254\.\d{1,3}\.\d{1,3}|\[::1?\]|\[fe80:[^\]]*\]"
+    r"|\[fd00:ec2::254\])$"
     r"|\.amazonaws\.com(?:\.cn)?$|\.local$|\.internal$",
     re.IGNORECASE,
 )
@@ -3060,7 +3065,8 @@ _TEST_COMMANDS = re.compile(
     r"\b(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b"
     rf"|{_CMD_START}(?:jest|vitest|pytest|tox|taskcat\s+test)(?=[\s\"'`;&|)]|$)"
     r"|\bgo\s+test\b|\bterraform\s+test\b|\bcfn-guard\s+(?:test|validate)\b"
-    r"|\b(?:mvn|mvnw)\b[^\n]*?\s(?:test|verify)\b|\b(?:gradle|gradlew)\b[^\n]*?\stest\b"
+    r"|\b(?:mvn|mvnw)\b(?![^\n]*-D(?:skipTests|maven\.test\.skip))[^\n]*?\s(?:test|verify)\b"
+    r"|\b(?:gradle|gradlew)\b[^\n]*?\s(?<!-x\s)(?<!--exclude-task\s)test\b"
     r"|\bdotnet\s+test\b|\bcargo\s+test\b|\bmake\s+test\b"
     r"|[\"']?Category[\"']?\s*:\s*[\"']?Test\b|\bcategory\s*=\s*\"Test\""
     r"|\bCodeBuildActionType\.TEST\b",
@@ -3741,7 +3747,10 @@ def _cf_dashboard_bodies(rel: str, text: str) -> list[str]:
         if isinstance(body, dict) and body.get("Type") == "AWS::CloudWatch::Dashboard":
             props = body.get("Properties")
             if isinstance(props, dict):
-                bodies.append(json.dumps(props.get("DashboardBody"), default=str))
+                dashboard = props.get("DashboardBody")
+                # A literal body is already JSON text; dumping it again escapes every quote.
+                bodies.append(dashboard if isinstance(dashboard, str)
+                              else json.dumps(dashboard, default=str))
     return bodies
 
 
@@ -4237,7 +4246,8 @@ def _cf_public_workloads(rel: str, text: str) -> List[tuple[str, str]]:
     public = {
         name for name, body in resources.items()
         if isinstance(body, dict) and body.get("Type") == "AWS::EC2::Subnet"
-        and str((body.get("Properties") or {}).get("MapPublicIpOnLaunch")).lower() == "true"
+        and isinstance(body.get("Properties"), dict)
+        and str(body["Properties"].get("MapPublicIpOnLaunch")).lower() == "true"
     }
     out: List[tuple[str, str]] = []
     for name, body in resources.items():
@@ -4246,7 +4256,7 @@ def _cf_public_workloads(rel: str, text: str) -> List[tuple[str, str]]:
         rtype = str(body.get("Type", ""))
         if _PUBLIC_TIER.search(rtype):
             continue
-        refs = json.dumps(body.get("Properties") or {})
+        refs = json.dumps(body.get("Properties") or {}, default=str)  # YAML dates are not JSON
         if any(re.search(rf"\"{re.escape(sub)}\"", refs) for sub in public):
             out.append((name, rtype))
     return out
@@ -4478,7 +4488,8 @@ def _tag_key(key: str) -> re.Pattern[str]:
         rf"[\"']?Key[\"']?\s*:\s*[\"']?{key}[\"']?\s*(?:,|$)"
         rf"|^\s*[\"']?{key}[\"']?\s*=\s*\S"
         rf"|\.add\(\s*['\"]{key}['\"]"
-        rf"|[{{,]\s*[\"']?{key}[\"']?\s*:\s*['\"]",
+        rf"|[{{,]\s*[\"']?{key}[\"']?\s*:\s*['\"]"
+        rf"|[{{,]\s*[\"']?{key}[\"']?\s*=\s*\S",  # a one-line Terraform map
         re.IGNORECASE | re.MULTILINE,
     )
 
@@ -5184,7 +5195,7 @@ class CustomerCommunicationMissing(_RepoRule):
         alarms, _plans = event_signals(repo_path)
         if not alarms:
             return []
-        for rel, text in iac_texts(repo_path):
+        for _rel, text in iac_texts(repo_path):
             if _MESSAGING.search(text) and _CUSTOMER_CHANNEL.search(text):
                 return []
         return [self._finding(
@@ -6023,7 +6034,10 @@ _KINESIS_STREAM = re.compile(
     r"|\bkinesis\.(?:Cfn)?Stream\("
 )
 _ONE_SHARD = re.compile(r"[\"']?(?:ShardCount|shard_count|shardCount)[\"']?\s*[:=]\s*[\"']?1\b(?!\d)")
-_ON_DEMAND_STREAM = re.compile(r"\bON_DEMAND\b|StreamMode\.ON_DEMAND")
+_ON_DEMAND_STREAM = re.compile(
+    r"\bstream_mode\s*=\s*[\"']ON_DEMAND[\"']|[\"']?StreamMode[\"']?\s*:\s*[\"']?ON_DEMAND\b"
+    r"|StreamMode\.ON_DEMAND"
+)
 
 
 def fixed_quota_designs(repo_path: Path) -> list[str]:
@@ -6081,7 +6095,7 @@ class QuotaIncreaseNotAutomated(_RepoRule):
             return []
         if _in_iac_text(repo_path, _QUOTA_INCREASE):
             return []
-        for rel, text in note_texts_code(repo_path):
+        for _rel, text in note_texts_code(repo_path):
             if _QUOTA_INCREASE.search(text):
                 return []
         return [self._finding(
@@ -6813,6 +6827,7 @@ class UnneededDataNotDeleted(_RepoRule):
                     f"{rel} declares an S3 bucket and sets no lifecycle expiration or "
                     "retention; searched the file for an S3 lifecycle rule, a DynamoDB TTL, a log "
                     "retention period and a backup delete-after; found none",
+                    file=rel,
                 )]
         return []
 
@@ -7274,7 +7289,7 @@ class ChangeRequestPathMissing(_RepoRule):
         for _rel, text in build_texts(repo_path):
             if _CHANGE_REQUEST.search(text):
                 return []
-        for rel, text in iac_texts(repo_path):
+        for _rel, text in iac_texts(repo_path):
             if _CHANGE_REQUEST.search(text):
                 return []
         for path in walk(repo_path):
@@ -8869,6 +8884,7 @@ class SingleLocationRecoveryMissing(_RepoRule):
             places = [f"{rel} (line {line})" for rel, line in disabled]
             return [self._finding(
                 f"Turns off automatic recovery for an EC2 instance at {_listed(places)}",
+                file=disabled[0][0], line=disabled[0][1],
             )]
         if not instances or single_location_rebuild(repo_path):
             return []
@@ -8877,6 +8893,7 @@ class SingleLocationRecoveryMissing(_RepoRule):
             f"Runs a standalone EC2 instance at {_listed(places)}; searched the IaC for an "
             "Auto Scaling group, an alarm that recovers or reboots the instance, an AWS Backup "
             "plan, and a restore test; found none",
+            file=instances[0][0], line=instances[0][1],
         )]
 
 
@@ -9493,11 +9510,13 @@ def _cf_latency_threshold(rel: str, text: str) -> bool:
         if body.get("Type") != "AWS::CloudWatch::Alarm":
             continue
         props = _props(body)
-        names = {props.get("MetricName")}
-        for query in props.get("Metrics") or ():
+        # Only literal names: a Ref or Sub is unhashable and names no metric the scan can read.
+        names = {props.get("MetricName")} if isinstance(props.get("MetricName"), str) else set()
+        queries = props.get("Metrics")
+        for query in queries if isinstance(queries, list) else ():
             stat = query.get("MetricStat") if isinstance(query, dict) else None
             metric = stat.get("Metric") if isinstance(stat, dict) else None
-            if isinstance(metric, dict):
+            if isinstance(metric, dict) and isinstance(metric.get("MetricName"), str):
                 names.add(metric.get("MetricName"))
         if names & _LATENCY_NAME_SET and _number(props.get("Threshold")):
             return True
@@ -13862,7 +13881,7 @@ class AgentSecurityTestScopeMissing(_AiNoteRule):
 
 _RUNTIME_THREAT_IN_IAC = re.compile(
     _THREAT_IN_IAC.pattern
-    + r"|[\"']?source[\"']?\s*[:=]\s*\[?\s*[\"']aws\.(?:guardduty|securityhub)[\"']"
+    + r"|[\"']?source[\"']?\s*[:=]\s*\[?\s*(?:-\s*)?[\"']?aws\.(?:guardduty|securityhub)\b"
 )
 
 
@@ -14165,7 +14184,7 @@ class AgentIdentityAuthMissing(_AiNoteRule):
 
 
 _UNUSED_ACCESS_IN_IAC = re.compile(
-    r"(?i)[\"']?type[\"']?\s*[:=]\s*[\"'](?:ACCOUNT|ORGANIZATION)_UNUSED_ACCESS[\"']"
+    r"(?i)[\"']?type[\"']?\s*[:=]\s*[\"']?(?:ACCOUNT|ORGANIZATION)_UNUSED_ACCESS\b"
 )
 
 
@@ -14255,7 +14274,7 @@ class MlDataTermsMissing(_MlNoteRule):
     themes = ("data-protection",)
     note_name = re.compile(
         r"data[-_ ]?(?:sheets?|cards?|licen[cs]es?|permissions?|terms|usage|rights)|datasheets?"
-        r"|dataset[-_ ]?(?:cards?|licen[cs]es?)|third[-_ ]?party[-_ ]?licen[cs]es?|licen[cs]es?"
+        r"|dataset[-_ ]?(?:cards?|licen[cs]es?)|third[-_ ]?party[-_ ]?licen[cs]es?"
     )
     note_heading = re.compile(
         r"(?i).*\b(?:data ?sheets?|data(?:set)? cards?|data(?:set)? licen[cs]es?|data permissions"
@@ -14414,7 +14433,7 @@ class AdversarialTestingMissing(_RepoRule):
         # No build at all is REPO-002's finding, not this one.
         if not builds or tools:
             return []
-        for rel, text in http_client_files(repo_path):
+        for _rel, text in http_client_files(repo_path):
             if any(p.search(text) for _n, p in _ADVERSARIAL_TOOLS):
                 return []
         for path in walk(repo_path):
@@ -14991,7 +15010,8 @@ _DRIFT_MONITOR_IN_IAC = re.compile(
     + r"|resource\s+\"aws_sagemaker_(?:monitoring_schedule|data_quality_job_definition)\""
     r"|ANOMALY_DETECTION_BAND|" + _cf_type(r"CloudWatch::AnomalyDetector")
 )
-_DRIFT_TOOLS_PATTERN = re.compile(r"(?i)\bevidently\b|\bwhylogs\b|\balibi[-_]detect\b|\bnannyml\b|\bdrift\b")
+_DRIFT_TOOLS_PATTERN = re.compile(r"(?i)\bevidently\b|\bwhylogs\b|\balibi[-_]detect\b|\bnannyml\b"
+                                  r"|\b(?:data|model|concept|feature|prediction)[-_ ]?drift\b")
 
 
 class AiDriftDetectionMissing(_AiNoteRule):
@@ -15108,7 +15128,7 @@ class BedrockInputUnvalidated(_AiCodeRule):
 _GENAI_ACCESS_MONITORING_IN_IAC = re.compile(
     _cf_type(r"CloudTrail::(?:Trail|EventDataStore)") + r"|resource\s+\"aws_cloudtrail(?:_event_data_store)?\""
     r"|\bcloudtrail\.(?:Trail|CfnTrail|CfnEventDataStore)\("
-    r"|[\"']?source[\"']?\s*[:=]\s*\[?\s*[\"']aws\.bedrock(?:-agentcore)?[\"']"
+    r"|[\"']?source[\"']?\s*[:=]\s*\[?\s*(?:-\s*)?[\"']?aws\.bedrock(?:-agentcore)?\b"
 )
 
 
@@ -15133,7 +15153,7 @@ class GenAiAccessUnmonitored(_AiNoteRule):
 
 _LITERAL_MODEL_ID = re.compile(
     r"[\"'](?:(?:us|eu|apac|global|us-gov)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|writer|qwen|openai)"
-    r"\.[\w.-]+?(?::\d+)?[\"']"
+    r"\.(?=[\w.]*-)[\w.-]+?(?::\d+)?[\"']"  # model ids carry a version part: amazon.nova-pro-v1:0
 )
 
 

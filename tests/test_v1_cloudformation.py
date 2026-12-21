@@ -80,7 +80,8 @@ def test_v1_cloudformation_repo_runs_template_checks(tmp_path: Path) -> None:
     ids = {f.id for f in findings}
     assert "CF-S3-001" in ids
     assert all(f.id.startswith(("CF-", "REPO-")) for f in findings), ids
-    assert {f.file for f in findings if f.file} == {"templates/data.yaml"}
+    # Template checks point at the template; repo rules (REPO-154 reads scripts/seed.py) may name other files.
+    assert {f.file for f in findings if f.file and f.id.startswith("CF-")} == {"templates/data.yaml"}
     assert "CF-S3-001" in report
 
 

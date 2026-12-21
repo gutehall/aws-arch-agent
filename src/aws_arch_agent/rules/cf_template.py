@@ -1271,6 +1271,14 @@ def _readable(value: Any) -> TypeGuard[dict]:
     return isinstance(value, dict) and not _is_intrinsic(value)
 
 
+def _unset(block: Any, key: str) -> bool:
+    """True when a {key: value} block is missing or does not set key; False when the block is
+    an intrinsic such as Fn::If, or not a map, so the scan cannot read it."""
+    if block is None:
+        return True
+    return _readable(block) and not block.get(key)
+
+
 def _origins_behind(config: dict, target: Any) -> list[dict] | None:
     """The origins a behavior's TargetOriginId leads to, through an origin group too. None when the
     scan cannot tie them. With one origin, every behavior goes there."""
@@ -1948,19 +1956,21 @@ def _rds_settings_findings(
                 "collected for the DB instance (Security Hub RDS.6). In CDK: monitoringInterval: "
                 "Duration.seconds(60).")
 
-    if owns_settings and open_source and props.get("EnableIAMDatabaseAuthentication") is not True:
+    if owns_settings and open_source and _flag(props.get("EnableIAMDatabaseAuthentication")) is False:
         control = "RDS.12" if res.type == "rds_cluster" else "RDS.10"
         add("CF-RDS-008", "RDS IAM database authentication not enabled", "Low", "Security",
             "Set EnableIAMDatabaseAuthentication: true, so apps can connect with short-lived IAM "
             f"tokens instead of a stored password (Security Hub {control}). In CDK: "
             "iamAuthentication: true.")
 
-    if props.get("AutoMinorVersionUpgrade") is False:
+    # Unset means on (the AWS default), so only an explicit false counts.
+    auto_minor = props.get("AutoMinorVersionUpgrade")
+    if auto_minor is not None and _flag(auto_minor) is False:
         add("CF-RDS-009", "RDS automatic minor version upgrades are off", "Low", "Security",
             "Set AutoMinorVersionUpgrade: true, so security patches in minor engine versions are "
             "applied in the maintenance window (Security Hub RDS.13).")
 
-    if owns_settings and props.get("CopyTagsToSnapshot") is not True:
+    if owns_settings and _flag(props.get("CopyTagsToSnapshot")) is False:
         control = "RDS.16" if res.type == "rds_cluster" else "RDS.17"
         add("CF-RDS-010", "RDS does not copy tags to snapshots", "Low", "Operational Excellence",
             "Set CopyTagsToSnapshot: true, so snapshots carry the owner and cost tags (Security Hub "
@@ -2009,14 +2019,18 @@ def _lb_attribute(attrs: Any, key: str) -> Any:
         return None
     if not isinstance(attrs, list):
         return _UNKNOWN
+    unknown = False
     for item in attrs:
-        if not isinstance(item, dict) or item.get("Key") != key:
+        if not isinstance(item, dict) or _is_intrinsic(item):
+            unknown = True  # an Fn::If or other intrinsic item may set the key
+            continue
+        if item.get("Key") != key:
             continue
         value = item.get("Value")
         if isinstance(value, bool):
             return "true" if value else "false"
         return value.strip().lower() if isinstance(value, str) else _UNKNOWN
-    return None
+    return _UNKNOWN if unknown else None
 
 
 # ELBv2 security policies that allow TLS 1.0 or 1.1. ELBSecurityPolicy-2016-08 is also
@@ -2090,7 +2104,9 @@ def _load_balancer_findings(res: Resource, template_path: Path) -> List[Finding]
     if res.type == "lb":
         attrs = props.get("LoadBalancerAttributes")
         kind = props.get("Type", "application")
-        if _lb_attribute(attrs, "access_logs.s3.enabled") in (None, "false"):
+        # A Gateway Load Balancer has no access logs to turn on.
+        if kind in ("application", "network") and _lb_attribute(
+                attrs, "access_logs.s3.enabled") in (None, "false"):
             add("CF-ALB-001", "ALB access logs not enabled (template-level)", "Low", "Observability",
                 "Consider enabling access logs to S3 for audit and incident analysis, balanced against "
                 "cost (Security Hub ELB.5).")
@@ -2797,7 +2813,7 @@ def _holds_setting(value: Any, resource_names: set[str]) -> bool:
         attribute = value.get("Fn::GetAtt")
         attribute = attribute[-1] if isinstance(attribute, list) and attribute else attribute
         template = value.get("Fn::Sub")
-        return value.get("Ref") in resource_names \
+        return (type(value.get("Ref")) is str and value.get("Ref") in resource_names) \
             or (isinstance(attribute, str) and attribute.endswith("Arn")) \
             or (isinstance(template, str) and template.startswith("arn:"))
     return type(value) is str and "{{resolve:" not in value and not is_literal_secret(value)
@@ -3953,6 +3969,8 @@ def _ai_findings(resources: List[Resource], template_path: Path) -> List[Finding
             name = schedule.properties.get("EndpointName")
             if schedule.malformed or "EndpointName" in schedule.unresolved or name is None:
                 return True
+            if type(name) is str and name == endpoint.properties.get("EndpointName"):
+                return True  # the endpoint's own literal name
             return _value_mentions(name, endpoint.name)
 
         if not any(covers(s) for s in schedules):
@@ -4463,7 +4481,7 @@ def _eks_log_types(props: dict) -> bool | None:
     if cluster is None:
         return False
     if isinstance(cluster, list):
-        return any(isinstance(c, dict) and c.get("Enabled") is True for c in cluster)
+        return any(isinstance(c, dict) and _flag(c.get("Enabled")) is True for c in cluster)
     if not _readable(cluster):
         return None
     types = cluster.get("EnabledTypes")
@@ -5789,13 +5807,20 @@ def _cdk_parity_findings(resources: List[Resource], template_path: Path) -> List
 _PRIVATE_DATA_STORES = ("db_instance", "rds_cluster", "elasticache_cluster", "elasticache_replication_group")
 
 
+def _snapstart_java(runtime: str) -> bool:
+    """True for a Java runtime that supports SnapStart: Java 11 and later, not java8."""
+    match = re.match(r"java(\d+)", runtime.lower())
+    return match is not None and int(match.group(1)) >= 11
+
+
 def _lambda_property_findings(resources: List[Resource], template_path: Path) -> List[Finding]:
     """Two CDK advice rules that a template can answer from properties: a Java function with no
     SnapStart (CF-LAM-010, PERF-015) and a function outside a VPC that refers to an RDS database
     or ElastiCache cluster (CF-LAM-011, REL-010). A value the scan cannot read is not judged."""
     out: List[Finding] = []
     stores = [r for r in resources if r.type in _PRIVATE_DATA_STORES and not r.malformed
-              and "PubliclyAccessible" not in r.unresolved and r.properties.get("PubliclyAccessible") is not True]
+              and "PubliclyAccessible" not in r.unresolved
+              and _flag(r.properties.get("PubliclyAccessible")) is False]
     for fn in (r for r in resources if r.type == "lambda_function" and not r.malformed):
         props = fn.properties
 
@@ -5809,7 +5834,7 @@ def _lambda_property_findings(resources: List[Resource], template_path: Path) ->
         runtime = props.get("Runtime")
         snap = props.get("SnapStart")
         if (not {"Runtime", "SnapStart"} & fn.unresolved and type(runtime) is str
-                and runtime.lower().startswith("java")
+                and _snapstart_java(runtime)
                 and not (isinstance(snap, dict) and snap.get("ApplyOn") == "PublishedVersions")
                 and not (isinstance(snap, dict) and _is_intrinsic(snap))):
             add("CF-LAM-010", "Low", "Performance Efficiency",
@@ -6005,7 +6030,10 @@ def _data_store_findings(resources: List[Resource], template_path: Path) -> List
 
     for cache in (r for r in usable if r.type in ("elasticache_replication_group", "elasticache_cluster")):
         props = cache.properties
-        if props.get("ReplicationGroupId") or "ReplicationGroupId" in cache.unresolved:
+        # A cluster that joins a replication group is judged with the group. On the group
+        # itself, ReplicationGroupId is only its name.
+        if cache.type == "elasticache_cluster" and (
+                props.get("ReplicationGroupId") or "ReplicationGroupId" in cache.unresolved):
             continue
         is_group = cache.type == "elasticache_replication_group"
         engine = _cache_engine(cache)
@@ -6432,6 +6460,17 @@ def _all_ports(rule: dict) -> bool:
     return low in (0, "0") and high in (65535, "65535")
 
 
+def _has_ports(rule: dict) -> bool:
+    """False for a literal protocol without ports, such as icmp, gre or 50 (ESP). An
+    intrinsic or missing protocol may be TCP or UDP, so it counts."""
+    protocol = rule.get("IpProtocol")
+    if type(protocol) is int:
+        protocol = str(protocol)
+    if type(protocol) is not str:
+        return True
+    return protocol.strip().lower() in ("tcp", "udp", "6", "17")
+
+
 def _sg_rules_of(res: Resource, key: str) -> list[dict]:
     """The rules of a security group (inline list) or of one standalone rule resource."""
     if res.type == "security_group":
@@ -6471,7 +6510,8 @@ def _security_group_findings(
                     "Reach admin ports through Session Manager or a VPN instead."
                 ),
             ))
-        elif any(_port_in_sensitive(r.get("FromPort"), r.get("ToPort")) for r in open_in):
+        elif any(_has_ports(r) and _port_in_sensitive(r.get("FromPort"), r.get("ToPort"))
+                 for r in open_in):
             out.append(finding(
                 "CF-SG-001", "Security group allows 0.0.0.0/0 or ::/0 on sensitive port", "High",
                 (
@@ -9177,7 +9217,7 @@ def _run_resource_checks(
                         ))
 
                     ver = props.get("VersioningConfiguration")
-                    if not ver or ver.get("Status") != "Enabled":
+                    if not ver or (_readable(ver) and ver.get("Status") in (None, "Suspended")):
                         findings.append(Finding(
                             id="CF-S3-003",
                             title="S3 bucket versioning not enabled",
@@ -9190,7 +9230,7 @@ def _run_resource_checks(
                         ))
 
                     logging_cfg = props.get("LoggingConfiguration")
-                    if not logging_cfg or not logging_cfg.get("DestinationBucketName"):
+                    if _unset(logging_cfg, "DestinationBucketName"):
                         findings.append(Finding(
                             id="CF-S3-004",
                             title="S3 bucket server access logging not configured",
@@ -9235,7 +9275,7 @@ def _run_resource_checks(
                     )
                     if not cluster_member:
                         storage_enc = props.get("StorageEncrypted")
-                        if storage_enc is not True:
+                        if _flag(storage_enc) is False:
                             findings.append(Finding(
                                 id="CF-RDS-001",
                                 title="RDS storage encryption not enabled",
@@ -9260,7 +9300,7 @@ def _run_resource_checks(
                             ))
 
                         maz = props.get("MultiAZ")
-                        if ctype == "db_instance" and maz is not True:
+                        if ctype == "db_instance" and _flag(maz) is False:
                             findings.append(Finding(
                                 id="CF-RDS-003",
                                 title="RDS Multi-AZ not enabled",
@@ -9272,7 +9312,7 @@ def _run_resource_checks(
                                 recommendation="Enable MultiAZ for production workloads where high availability is required.",
                             ))
 
-                        if props.get("DeletionProtection") is not True:
+                        if _flag(props.get("DeletionProtection")) is False:
                             findings.append(Finding(
                                 id="CF-RDS-005",
                                 title="RDS deletion protection not enabled",
@@ -9350,7 +9390,7 @@ def _run_resource_checks(
                 # --- CloudTrail ---
                 if ctype == "cloudtrail":
                     log = props.get("EnableLogFileValidation")
-                    if log is not True:
+                    if _flag(log) is False:
                         findings.append(Finding(
                             id="CF-CT-001",
                             title="CloudTrail log file validation not enabled",
@@ -9361,7 +9401,7 @@ def _run_resource_checks(
                             evidence=f"{logical_id} ({rtype})",
                             recommendation="Enable log file validation for CloudTrail to detect tampering.",
                         ))
-                    if props.get("IsMultiRegionTrail") is not True:
+                    if _flag(props.get("IsMultiRegionTrail")) is False:
                         findings.append(Finding(
                             id="CF-CT-002",
                             title="CloudTrail is not multi-region",
@@ -9485,7 +9525,7 @@ def _run_resource_checks(
                     deprecated = _runtime_finding(res, template_path)
                     if deprecated is not None:
                         findings.append(deprecated)
-                    if not props.get("DeadLetterConfig", {}).get("TargetArn"):
+                    if _unset(props.get("DeadLetterConfig"), "TargetArn"):
                         findings.append(Finding(
                             id="CF-LAM-001",
                             title="Lambda function has no dead-letter configuration",
@@ -9496,8 +9536,8 @@ def _run_resource_checks(
                             evidence=f"{logical_id} ({rtype})",
                             recommendation="Configure DeadLetterConfig (SQS or SNS) for async invocations to capture failed events.",
                         ))
-                    tracing = props.get("TracingConfig", {}).get("Mode")
-                    if tracing != "Active":
+                    tracing = props.get("TracingConfig")
+                    if tracing is None or (_readable(tracing) and tracing.get("Mode") in (None, "PassThrough")):
                         findings.append(Finding(
                             id="CF-LAM-002",
                             title="Lambda active tracing (X-Ray) not enabled",
@@ -9527,8 +9567,7 @@ def _run_resource_checks(
 
                 # --- DynamoDB ---
                 if ctype == "dynamodb_table":
-                    pitr = props.get("PointInTimeRecoverySpecification", {}).get("PointInTimeRecoveryEnabled")
-                    if pitr is not True:
+                    if _flag_off(props.get("PointInTimeRecoverySpecification"), "PointInTimeRecoveryEnabled"):
                         findings.append(Finding(
                             id="CF-DDB-001",
                             title="DynamoDB point-in-time recovery not enabled",
@@ -9539,8 +9578,8 @@ def _run_resource_checks(
                             evidence=f"{logical_id} ({rtype})",
                             recommendation="Enable PointInTimeRecoverySpecification.PointInTimeRecoveryEnabled for backup.",
                         ))
-                    sse = props.get("SSESpecification", {})
-                    if sse.get("SSEEnabled") is not True and not sse.get("SSEType"):
+                    sse = props.get("SSESpecification")
+                    if _flag_off(sse, "SSEEnabled") and not (isinstance(sse, dict) and sse.get("SSEType")):
                         findings.append(Finding(
                             id="CF-DDB-002",
                             title="DynamoDB server-side encryption not explicitly enabled",
@@ -9602,7 +9641,7 @@ def _run_resource_checks(
 
                 # --- SQS ---
                 if ctype == "sqs_queue":
-                    if props.get("SqsManagedSseEnabled") is not True and not props.get("KmsMasterKeyId"):
+                    if _flag(props.get("SqsManagedSseEnabled")) is False and not props.get("KmsMasterKeyId"):
                         findings.append(Finding(
                             id="CF-SQS-001",
                             title="SQS queue server-side encryption not explicitly configured",
@@ -9629,7 +9668,7 @@ def _run_resource_checks(
 
                 # --- API Gateway Stage (REST and V2) ---
                 if ctype == "api_gateway_stage":
-                    if not props.get("AccessLogSetting", {}).get("DestinationArn"):
+                    if _unset(props.get("AccessLogSetting"), "DestinationArn"):
                         findings.append(Finding(
                             id="CF-APIGW-001",
                             title="API Gateway REST stage access logging not enabled",
@@ -9640,7 +9679,7 @@ def _run_resource_checks(
                             evidence=f"{logical_id} ({rtype})",
                             recommendation="Set AccessLogSetting with DestinationArn (e.g. CloudWatch Logs) for audit.",
                         ))
-                    if props.get("TracingEnabled") is not True:
+                    if _flag(props.get("TracingEnabled")) is False:
                         findings.append(Finding(
                             id="CF-APIGW-002",
                             title="API Gateway stage X-Ray tracing not enabled",
@@ -9652,7 +9691,7 @@ def _run_resource_checks(
                             recommendation="Set TracingEnabled to true for X-Ray. DataTraceEnabled logs full bodies and is not tracing.",
                         ))
                 if ctype == "apigatewayv2_stage":
-                    if not props.get("AccessLogSettings", {}).get("DestinationArn"):
+                    if _unset(props.get("AccessLogSettings"), "DestinationArn"):
                         findings.append(Finding(
                             id="CF-APIGW-V2-001",
                             title="API Gateway V2 stage access logging not enabled",
@@ -9663,7 +9702,7 @@ def _run_resource_checks(
                             evidence=f"{logical_id} ({rtype})",
                             recommendation="Set AccessLogSettings.DestinationArn for access logs.",
                         ))
-                    if props.get("TracingEnabled") is not True:
+                    if _flag(props.get("TracingEnabled")) is False:
                         findings.append(Finding(
                             id="CF-APIGW-V2-002",
                             title="API Gateway V2 stage X-Ray tracing not enabled",
@@ -9678,11 +9717,12 @@ def _run_resource_checks(
                 # --- Auto Scaling Group: Spot / mixed instances (Sustainability) ---
                 if ctype == "autoscaling_group":
                     mixed = props.get("MixedInstancesPolicy") or {}
-                    inst_dist = mixed.get("InstancesDistribution") or {}
-                    spot_max = inst_dist.get("SpotMaxPrice")
-                    spot_strategy = inst_dist.get("SpotAllocationStrategy")
+                    inst_dist = (mixed.get("InstancesDistribution") if _readable(mixed) else None) or {}
+                    spot_max = inst_dist.get("SpotMaxPrice") if _readable(inst_dist) else None
+                    spot_strategy = inst_dist.get("SpotAllocationStrategy") if _readable(inst_dist) else None
                     has_spot = spot_max is not None or spot_strategy is not None
-                    if not has_spot:
+                    unread = (mixed and not _readable(mixed)) or (inst_dist and not _readable(inst_dist))
+                    if not has_spot and not unread:
                         findings.append(Finding(
                             id="CF-SUST-001",
                             title="Auto Scaling Group does not use Spot or mixed instances",
@@ -9707,7 +9747,8 @@ def _run_resource_checks(
                         p and ("SPOT" in str(p).upper() or "FARGATE_SPOT" in str(p))
                         for p in provider_names
                     )
-                    launch_type = (props.get("LaunchType") or "").upper()
+                    launch = props.get("LaunchType")
+                    launch_type = launch.upper() if type(launch) is str else ""
                     uses_fargate = launch_type == "FARGATE" or any(
                         p and "FARGATE" in str(p).upper() for p in provider_names
                     )
@@ -9728,10 +9769,7 @@ def _run_resource_checks(
 
                 # --- EKS ---
                 if ctype == "eks_cluster":
-                    logging = props.get("Logging", {})
-                    cluster_logging = logging.get("ClusterLogging", []) if isinstance(logging.get("ClusterLogging"), list) else []
-                    enabled = [c for c in cluster_logging if c.get("Enabled") is True]
-                    if not enabled:
+                    if _eks_log_types(props) is False:
                         findings.append(Finding(
                             id="CF-EKS-001",
                             title="EKS cluster control plane logging not enabled",
